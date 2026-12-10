@@ -59,8 +59,7 @@ def test_paired_ratio_undefined():
     assert z["difference"] == 3
     one = paired.paired_ratio([2.0], [3.0])
     assert one["ratio"] == 1.5 and one["ratio_se"] is None and one["difference_se"] is None
-    with pytest.raises(ValueError):
-        paired.paired_ratio([1.0, np.nan], [1.0, 1.0])
+    assert paired.paired_ratio([1.0, np.nan], [1.0, 1.0])["ratio"] is None   # NaN propagates, reported undefined
     with pytest.raises(ValueError):
         paired.paired_ratio([1.0, 2.0], [1.0, 2.0, 3.0])
 
@@ -432,3 +431,15 @@ def test_paired_ratio_sparse_units():
     assert sparse["units"] == 50
     with pytest.raises(ValueError):
         paired.paired_ratio(a, b, units=10)
+
+
+def test_index_of():
+    table = np.array([[5, 1], [2, 9], [7, 7]])
+    q = np.array([[2, 9], [0, 0], [7, 7], [5, 1]])
+    assert match.index_of(q, table).tolist() == [1, -1, 2, 0]
+    u = np.zeros(3, dtype=[("a", "u8"), ("b", "u8")])
+    u["a"] = [2 ** 63 + 5, 1, 2 ** 64 - 1]
+    assert match.index_of(u[::-1], u).tolist() == [2, 1, 0]
+    assert match.index_of(q, np.empty((0, 2), np.int64)).tolist() == [-1] * 4
+    with pytest.raises(ValueError, match="ambiguous"):
+        match.index_of(q, np.array([[1, 1], [1, 1]]))

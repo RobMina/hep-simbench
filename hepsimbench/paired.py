@@ -77,11 +77,9 @@ def _units(ref, cand, clusters, exposure):
     a, b = np.asarray(ref, float), np.asarray(cand, float)
     if a.shape != b.shape or a.ndim < 1:
         raise ValueError("ref and cand must be arrays of the same shape with units on axis 0")
-    if not (np.isfinite(a).all() and np.isfinite(b).all()):
-        raise ValueError("ref and cand must be finite")
     e = None if exposure is None else np.asarray(exposure, float)
-    if e is not None and (e.shape != a.shape[:1] or not np.isfinite(e).all()):
-        raise ValueError("exposure must be a finite 1-D array with one entry per row")
+    if e is not None and e.shape != a.shape[:1]:
+        raise ValueError("exposure must be a 1-D array with one entry per row")
     if clusters is not None:
         g = np.asarray(clusters)
         if g.shape[:1] != a.shape[:1]:
@@ -115,7 +113,8 @@ def paired_ratio(ref, cand, clusters=None, exposure=None, units=None) -> dict:
     sqrt(batch_var(c_u - a_u)), or (C - A)/E with sqrt(batch_var((c_u - a_u) E - (C - A) e_u)) / E^2. The residuals
     are cross-multiplied, so integer counts in exact proportion (to each other or to the exposure) give exactly zero
     variance. Undefined values (A <= 0, E <= 0, fewer than two units) are None (scalar) or NaN (per bin); status is
-    "ok" or "undefined_zero_reference" (scalar only).
+    "ok" or "undefined_zero_reference" (scalar only). Nonfinite inputs propagate (NumPy convention); validate first
+    where they must be refused.
     """
     a, b, e = _units(ref, cand, clusters, exposure)
     n = a.shape[0] if units is None else int(units)

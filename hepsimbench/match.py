@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["as_void", "join", "lookup", "ks_2samp"]
+__all__ = ["as_void", "join", "lookup", "index_of", "ks_2samp"]
 
 
 def as_void(k):
@@ -33,6 +33,23 @@ def lookup(keys, table_keys, table_vals, missing=np.nan):
     hit = vt[order][pos] == vk
     out[hit] = np.asarray(table_vals, float)[order][pos[hit]]
     return out
+
+
+def index_of(query, table, missing=-1):
+    """Exact left join: the row of ``table`` holding each key of ``query``, ``missing`` where absent.
+
+    Keys are 1-D arrays of any sortable dtype (structured unsigned keys above 2**63 included) or 2-D int64 arrays
+    (one key per row, through :func:`as_void`). Duplicate table keys make the join ambiguous and raise ValueError."""
+    q = as_void(query) if np.ndim(query) == 2 else np.asarray(query)
+    t = as_void(table) if np.ndim(table) == 2 else np.asarray(table)
+    if not len(t):
+        return np.full(len(q), missing, dtype=np.int64)
+    order = np.argsort(t)
+    st = t[order]
+    if np.any(st[1:] == st[:-1]):
+        raise ValueError("duplicate/ambiguous keys in the join table")
+    pos = np.minimum(np.searchsorted(st, q), len(t) - 1)
+    return np.where(st[pos] == q, order[pos], missing)
 
 
 def ks_2samp(a, b):

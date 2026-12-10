@@ -95,8 +95,6 @@ from pathlib import Path
 
 import numpy as np
 
-from .paired import batch_var
-
 DTYPES = ("float32", "float64")
 P_FLAG = 1e-3
 PEAK_ITERATIONS = 6
@@ -147,6 +145,14 @@ def chi2_sf(x: float, k: int) -> float:
 
 
 # ---------------------------------------------------------------- statistics
+
+def batch_var(x):
+    """Variance of a sum over shards: S/(S-1) sum_s (x_s - mean)^2 along axis 0 (the rule of hepsimbench.paired,
+    repeated here because a Codabench worker runs this file alone)."""
+    x = np.asarray(x, float)
+    S = x.shape[0]
+    return S / (S - 1) * ((x - x.mean(axis=0)) ** 2).sum(axis=0)
+
 
 def shards_entry(rows) -> dict:
     """A hists.json "shards" mapping {shard_id: counts} from per-shard rows (ids b00000, b00001, ...)."""

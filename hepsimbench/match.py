@@ -12,7 +12,9 @@ __all__ = ["as_void", "join", "lookup", "index_of", "ks_2samp"]
 
 def as_void(k):
     """Rows of an int64 key array as one opaque scalar each (sortable, comparable)."""
-    k = np.ascontiguousarray(np.asarray(k, np.int64).reshape(len(k), -1))
+    k = np.asarray(k, np.int64)
+    width = int(np.prod(k.shape[1:])) if k.ndim > 1 else 1
+    k = np.ascontiguousarray(k.reshape(len(k), width))
     return k.view(np.dtype((np.void, k.dtype.itemsize * k.shape[1]))).ravel()
 
 

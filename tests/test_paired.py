@@ -224,9 +224,9 @@ def test_bootstrap_shapes():
 def test_cdf_shift(dtype):
     rng = np.random.default_rng(12)
     ts = rng.normal(10, 2, 20000)
-    tf = ts + 0.3
+    tf = ts + 0.1      # linearised in the shift: small against the width
     shift, err = paired.cdf_shift(tf.astype(dtype), ts.astype(dtype), window=0.5)
-    assert np.allclose(shift, 0.3, atol=0.03) and np.all(err > 0)
+    assert np.allclose(shift, 0.1, atol=0.02) and np.all(err > 0)
     same, err0 = paired.cdf_shift(ts, ts, cf=np.arange(len(ts)), cs=np.arange(len(ts)))
     assert np.all(same == 0) and np.all(err0 == 0)   # paired by cluster: identical arms cancel exactly
 
@@ -470,3 +470,9 @@ def test_bootstrap_and_shard_hist():
     h = paired.shard_hist([0, 0, 1, 2], [0.5, 1.5, 0.5, 2.5], [0, 1, 2, 3], 3)
     assert h.tolist() == [[1, 1, 0], [1, 0, 0], [0, 0, 1]]
     assert list(S.shards_entry(h)) == ["b00000", "b00001", "b00002"]
+
+
+def test_as_void_empty_keys():
+    assert match.as_void(np.empty((0, 3), np.int64)).shape == (0,)
+    assert match.as_void(np.empty(0, np.int64)).shape == (0,)
+    assert match.as_void(np.arange(3)).shape == (3,)

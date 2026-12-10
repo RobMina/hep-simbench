@@ -443,3 +443,16 @@ def test_index_of():
     assert match.index_of(q, np.empty((0, 2), np.int64)).tolist() == [-1] * 4
     with pytest.raises(ValueError, match="ambiguous"):
         match.index_of(q, np.array([[1, 1], [1, 1]]))
+
+
+def test_jackknife_se_mean_se_chi2_normalized():
+    r = np.array([1.0, 2.0, 4.0])
+    assert paired.jackknife_se(r) == pytest.approx(np.sqrt(2 / 3 * ((r - r.mean()) ** 2).sum()))
+    rr = np.stack([r, 2 * r], axis=1)
+    assert np.allclose(paired.jackknife_se(rr), [paired.jackknife_se(r), 2 * paired.jackknife_se(r)])
+    m, e = stats.mean_se([1.0, 2.0, 3.0])
+    assert m == 2.0 and e == pytest.approx(1 / np.sqrt(3))
+    assert np.isnan(stats.mean_se([1.0])[1]) and np.isnan(stats.mean_se([])[0])
+    h = np.array([10, 20, 30])
+    assert stats.chi2_normalized(h, 2 * h) == (0.0, 3)
+    assert np.isnan(stats.chi2_normalized(h, 0 * h)[0])

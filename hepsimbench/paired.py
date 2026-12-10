@@ -13,7 +13,8 @@ the units themselves, ``n/(n-1) sum_u (x_u - mean x)^2``. With it:
 - :func:`paired_mean`: the same for means over rows, cluster-robust when rows are grouped;
 - :func:`paired_hist`: per-bin paired chi2 over shards, ``chi2 = sum_b D_b^2 / var_b`` (null mean (S-1)/(S-3));
 - :func:`merge_tail`, :func:`paired_shape`: tail-merged per-bin pulls over shards;
-- :func:`jackknife`, :func:`jackknife_ratio`: delete-one-group jackknife (general and closed-form ratio of sums);
+- :func:`jackknife_se`, :func:`jackknife`, :func:`jackknife_ratio`: delete-one-group jackknife (the error of a set of
+  leave-one-out replicas, a general statistic of a row mask, and the closed-form ratio of sums);
 - :func:`bootstrap_shapes`: paired-shard multinomial bootstrap of a ratio and a total-variation shape distance;
 - :func:`cdf_shift`: horizontal ECDF shift at reference quantiles with a cluster-robust paired error;
 - :func:`clustered_counts`, :func:`clustered_hist`, :func:`paired_sumsq`: histograms whose entries are clustered in
@@ -28,7 +29,7 @@ from __future__ import annotations
 import numpy as np
 
 __all__ = ["batch_var", "cluster_index", "cluster_sums", "paired_ratio", "paired_mean", "paired_hist", "merge_tail",
-           "paired_shape", "jackknife", "jackknife_ratio", "bootstrap_shapes", "cdf_shift", "clustered_counts",
+           "paired_shape", "jackknife_se", "jackknife", "jackknife_ratio", "bootstrap_shapes", "cdf_shift", "clustered_counts",
            "clustered_hist", "paired_sumsq", "chi2ndf", "binomial_ratio"]
 
 
@@ -229,14 +230,20 @@ def paired_shape(F, R, min_ref=25):
 
 # ---------------------------------------------------------------- jackknife
 
+def jackknife_se(replicas, axis=0):
+    """Jackknife standard error of leave-one-group-out replicas: sqrt((G-1)/G sum_g (r_g - mean r)^2) along axis."""
+    r = np.asarray(replicas, float)
+    g = r.shape[axis]
+    return np.sqrt((g - 1) / g * ((r - r.mean(axis=axis, keepdims=True)) ** 2).sum(axis=axis))
+
+
 def jackknife(fn, groups):
     """Delete-one-group jackknife standard error of fn(mask) over the distinct values of ``groups`` (the mask keeps
     every row but those of one group); nan with fewer than two groups."""
     g = np.unique(groups)
     if g.size < 2:
         return float("nan")
-    v = np.array([fn(groups != k) for k in g])
-    return float(np.sqrt((g.size - 1) / g.size * ((v - v.mean()) ** 2).sum()))
+    return float(jackknife_se([fn(groups != k) for k in g]))
 
 
 def jackknife_ratio(num, den, groups):
@@ -255,8 +262,7 @@ def jackknife_ratio(num, den, groups):
     if len(unique) < 2 or np.any(denominator == 0):
         error = None
     else:
-        leave = (num.sum() - ns) / denominator
-        error = float(np.sqrt((len(unique) - 1) / len(unique) * np.sum((leave - leave.mean()) ** 2)))
+        error = float(jackknife_se((num.sum() - ns) / denominator))
     return float(num.sum() / den.sum()), error
 
 

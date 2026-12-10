@@ -1,10 +1,11 @@
 """Robust statistics shared by every comparison, so the numbers are consistent across analyses.
 
-Sample input: :func:`resid_stats`, :func:`mpv`, :func:`mpv_fit`, :func:`ratio_band`. Histogram input (fixed-edge
+Sample input: :func:`resid_stats`, :func:`mean_se`, :func:`mpv`, :func:`mpv_fit`, :func:`ratio_band`. Histogram input (fixed-edge
 histograms accumulated over shards, e.g. ROOT validation files): :func:`mpv_fit_hist`, :func:`hist_median`,
 :func:`ratio_band_hist` (the reference's quantile range in equal-index groups), :func:`ratio_band_content` (groups
 of equal reference content). Unpaired shape tests of two count histograms: :func:`chi2_uu` (ROOT Chi2Test "UU"),
-:func:`tri_disc` (bias-corrected triangular discrimination, a size-free shape distance). Fractions: :func:`jeffreys`,
+:func:`tri_disc` (bias-corrected triangular discrimination, a size-free shape distance),
+:func:`chi2_normalized` (unit-area shapes). Fractions: :func:`jeffreys`,
 :func:`fraction`.
 """
 import warnings
@@ -83,6 +84,26 @@ def ratio_band(fast, ref, q=(0.05, 0.95), nbins=20, min_ref=400):
     return {"max_abs_dev": float(np.abs(r - 1).max()),
             "max_abs_dev_minus_2sigma": float(np.maximum(np.abs(r - 1) - 2 * err, 0).max()),
             "nbins_used": int(ok.sum()), "edges": edges, "h_fast": hf, "h_ref": hr}
+
+
+def mean_se(x):
+    """(mean, standard error of the mean std(ddof=1)/sqrt(n)); nan where undefined (no entries, one entry)."""
+    x = np.asarray(x, float)
+    n = len(x)
+    return (float(x.mean()) if n else float("nan"),
+            float(x.std(ddof=1) / np.sqrt(n)) if n > 1 else float("nan"))
+
+
+def chi2_normalized(ha, hb):
+    """Shape chi2 of two count histograms normalised to unit area: sum (ha/A - hb/B)^2 / (ha/A^2 + hb/B^2) over
+    bins with a positive variance. Returns (chi2, ndf); (nan, 0) when either histogram is empty."""
+    ha, hb = np.asarray(ha), np.asarray(hb)
+    na, nb = ha.sum(), hb.sum()
+    if not na or not nb:
+        return float("nan"), 0
+    var = ha / na ** 2 + hb / nb ** 2
+    ok = var > 0
+    return float(((ha / na - hb / nb)[ok] ** 2 / var[ok]).sum()), int(ok.sum())
 
 
 # ---------------------------------------------------------------- fractions

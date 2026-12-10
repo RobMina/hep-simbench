@@ -234,3 +234,24 @@ def test_extension_options_hook_and_report_fields(tmp_path):
     keys = list(r)
     assert keys[keys.index("entry") + 1:keys.index("entry") + 3] == ["launch_mode", "launch_checked"]
     assert r["launch_mode"] == "b" and r["command"].startswith("python3 -m myexp.bench builtins:len")
+
+
+def test_device_loops_extension_selects_before_and_reports(tmp_path):
+    """DeviceLoops calls the settings module's select with --workflow and the two options before the entry point,
+    and reports its two states right after "entry" (a duck-typed module here; hepsimkernels.devloops in use)."""
+    import types
+    calls = []
+    mod = types.SimpleNamespace(select=lambda w, l, c: calls.append((w, l, c)),
+                                state=lambda: {"loops": "x"}, concurrency_state=lambda: {"conc": "y"},
+                                __name__="toy.devloops")
+    ext = bench.DeviceLoops(mod)
+    assert ext.label == "toy.devloops"
+    out = tmp_path / "bench.json"
+    rc = bench.main(["builtins:len", "--events", "3", "--prepare", "builtins:range", "--workflow", "W9",
+                     "--device-loops", "on", "--device-label", "t", "--out", str(out)], extensions=(ext,))
+    assert rc == 0 and calls == [("W9", "on", "auto")]
+    r = json.loads(out.read_text())
+    keys = list(r)
+    assert keys[keys.index("entry") + 1:keys.index("entry") + 3] == ["device_loops", "graph_concurrency"]
+    assert r["device_loops"] == {"loops": "x"} and r["graph_concurrency"] == {"conc": "y"}
+    assert bench.DeviceLoops("some.module").label == "some.module"

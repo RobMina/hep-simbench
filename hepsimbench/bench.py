@@ -33,7 +33,8 @@ stock rates and the scorecard live outside this module (hepsimbench.score scores
 and CuPy are used if loaded.
 
 An experiment adds its own options and report fields with an :class:`Extension` passed to :func:`main` (for
-example GPU launch settings that must be chosen before the entry point creates a backend).
+example GPU launch settings that must be chosen before the entry point creates a backend). :class:`DeviceLoops` is
+one: XLA device loops and concurrent graph regions per workflow (hepsimkernels.devloops or an experiment's module).
 """
 import argparse
 import importlib
@@ -391,6 +392,38 @@ class Extension:
 
     def report(self, args):
         return {}
+
+
+class DeviceLoops(Extension):
+    """XLA command buffers with device-side loops and concurrent graph regions, chosen per --workflow before the
+    entry point creates a backend: options --device-loops and --graph-concurrency (auto, on, off) and the report
+    fields device_loops and graph_concurrency.
+
+    `module` is the settings module (or its import name), duck-typed: select(workflow, loops, concurrency),
+    state() and concurrency_state(), as hepsimkernels.devloops (an experiment passes its own module that registered
+    its per-workflow table). Imported only when used, so hep-simbench does not depend on it."""
+
+    def __init__(self, module="hepsimkernels.devloops", label=None):
+        self.module = module
+        self.label = label or (module if isinstance(module, str) else getattr(module, "__name__", "devloops"))
+
+    def _mod(self):
+        return importlib.import_module(self.module) if isinstance(self.module, str) else self.module
+
+    def add_arguments(self, p):
+        p.add_argument("--device-loops", choices=("auto", "on", "off"), default="auto",
+                       help=f"XLA device-side loops ({self.label}): auto (default) picks the faster setting "
+                            "for --workflow; on or off forces it")
+        p.add_argument("--graph-concurrency", choices=("auto", "on", "off"), default="auto",
+                       help=f"XLA concurrent graph regions ({self.label}): auto (default) follows --workflow; "
+                            "on or off forces it")
+
+    def before(self, a):
+        self._mod().select(a.workflow, a.device_loops, a.graph_concurrency)
+
+    def report(self, a):
+        m = self._mod()
+        return {"device_loops": m.state(), "graph_concurrency": m.concurrency_state()}
 
 
 def main(argv=None, *, prog="python3 -m hepsimbench.bench", extensions=()):

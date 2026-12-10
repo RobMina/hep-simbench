@@ -148,6 +148,11 @@ def chi2_sf(x: float, k: int) -> float:
 
 # ---------------------------------------------------------------- statistics
 
+def shards_entry(rows) -> dict:
+    """A hists.json "shards" mapping {shard_id: counts} from per-shard rows (ids b00000, b00001, ...)."""
+    return {f"b{i:05d}": [float(v) for v in row] for i, row in enumerate(rows)}
+
+
 def _arr(h: dict, key: str) -> np.ndarray:
     return np.asarray(h[key], dtype=float)
 

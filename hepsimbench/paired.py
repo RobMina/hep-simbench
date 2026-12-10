@@ -15,11 +15,12 @@ the units themselves, ``n/(n-1) sum_u (x_u - mean x)^2``. With it:
 - :func:`merge_tail`, :func:`paired_shape`: tail-merged per-bin pulls over shards;
 - :func:`jackknife_se`, :func:`jackknife`, :func:`jackknife_ratio`: delete-one-group jackknife (the error of a set of
   leave-one-out replicas, a general statistic of a row mask, and the closed-form ratio of sums);
+- :func:`bootstrap`: paired row bootstrap of any statistic (the same resampled rows for both arms);
 - :func:`bootstrap_shapes`: paired-shard multinomial bootstrap of a ratio and a total-variation shape distance;
 - :func:`cdf_shift`: horizontal ECDF shift at reference quantiles with a cluster-robust paired error;
 - :func:`clustered_counts`, :func:`clustered_hist`, :func:`paired_sumsq`: histograms whose entries are clustered in
   events (one event fills a bin many times), with the exact clustered second moment ``sum_e n_eb^2``;
-- :func:`chi2ndf`, :func:`binomial_ratio`: small helpers shared by the comparisons.
+- :func:`shard_hist`, :func:`chi2ndf`, :func:`binomial_ratio`: small helpers shared by the comparisons.
 
 NumPy only (no device twin: these run on host-side outputs after the chain, in either float precision of the fast
 arm; inputs are taken as float64).
@@ -29,7 +30,7 @@ from __future__ import annotations
 import numpy as np
 
 __all__ = ["batch_var", "cluster_index", "cluster_sums", "paired_ratio", "paired_mean", "paired_hist", "merge_tail",
-           "paired_shape", "jackknife_se", "jackknife", "jackknife_ratio", "bootstrap_shapes", "cdf_shift", "clustered_counts",
+           "paired_shape", "jackknife_se", "jackknife", "jackknife_ratio", "bootstrap", "bootstrap_shapes", "cdf_shift", "clustered_counts",
            "clustered_hist", "paired_sumsq", "chi2ndf", "binomial_ratio"]
 
 
@@ -266,6 +267,23 @@ def jackknife_ratio(num, den, groups):
     return float(num.sum() / den.sum()), error
 
 
+# ---------------------------------------------------------------- bootstrap
+
+def bootstrap(fn, n, n_boot=200, seed=0, skip=(RuntimeError, ValueError, TypeError)):
+    """Paired row bootstrap: fn(idx) for n_boot resamples idx of range(n) drawn with replacement. Evaluate both arms
+    on the same idx inside fn (paired). A replicate whose fn raises one of ``skip`` (a fit failing on an unlucky
+    resample) is dropped. Returns the list of fn values in draw order (callers take std, quantiles, ...)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n_boot):
+        i = rng.integers(0, n, n)
+        try:
+            out.append(fn(i))
+        except skip:
+            continue
+    return out
+
+
 # ---------------------------------------------------------------- paired-shard bootstrap of shapes
 
 def _finite(a, context):
@@ -470,6 +488,12 @@ def paired_sumsq(h1, h2, nb):
 
 
 # ---------------------------------------------------------------- small helpers
+
+def shard_hist(shard, values, edges, n_shards):
+    """Per-shard histograms (n_shards, bins) of values with shard index 0..n_shards-1 per entry (numpy.histogram
+    binning; the rows are a hists.json "shards" entry, see hepsimbench.score)."""
+    return np.histogram2d(shard, values, bins=[np.arange(n_shards + 1) - 0.5, edges])[0]
+
 
 def chi2ndf(n1, n2, var=None):
     """sum (n1 - n2)^2 / var over the bins with var > 0, divided by their number (var default n1 + n2).

@@ -456,3 +456,17 @@ def test_jackknife_se_mean_se_chi2_normalized():
     h = np.array([10, 20, 30])
     assert stats.chi2_normalized(h, 2 * h) == (0.0, 3)
     assert np.isnan(stats.chi2_normalized(h, 0 * h)[0])
+
+
+def test_bootstrap_and_shard_hist():
+    x = np.arange(10.0)
+    reps = paired.bootstrap(lambda i: x[i].mean(), 10, n_boot=50, seed=7)
+    rng = np.random.default_rng(7)
+    assert reps == [x[rng.integers(0, 10, 10)].mean() for _ in range(50)]
+
+    def fails(i):
+        raise RuntimeError
+    assert paired.bootstrap(fails, 5, n_boot=3) == []
+    h = paired.shard_hist([0, 0, 1, 2], [0.5, 1.5, 0.5, 2.5], [0, 1, 2, 3], 3)
+    assert h.tolist() == [[1, 1, 0], [1, 0, 0], [0, 0, 1]]
+    assert list(S.shards_entry(h)) == ["b00000", "b00001", "b00002"]

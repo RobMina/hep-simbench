@@ -112,7 +112,8 @@ def fraction(flags, weights=None, cl: float = 0.6827) -> dict:
 
 # ---------------------------------------------------------------- histogram input
 
-def _valid_hist(h):
+def valid_hist(h):
+    """A usable count histogram: finite, nonnegative entries with a finite positive total."""
     return bool(np.all(np.isfinite(h)) and np.all(h >= 0) and np.isfinite(h.sum()) and h.sum() > 0)
 
 
@@ -130,7 +131,7 @@ def mpv_fit_hist(h, edges, lo_q=0.15, hi_q=0.70, scale0=0.15, maxfev=5000, min_e
     edges = np.asarray(edges, float)
     c = 0.5 * (edges[:-1] + edges[1:])
     result = {"valid": False, "reason": None, "mpv": None, "error": None, "nbins_fit": 0}
-    if not _valid_hist(h) or h.sum() < min_entries:
+    if not valid_hist(h) or h.sum() < min_entries:
         return dict(result, reason="invalid_or_insufficient_histogram")
     cdf = np.cumsum(h) / h.sum()
     sel = (cdf >= lo_q) & (cdf <= hi_q) & (h > 0)
@@ -192,7 +193,7 @@ def ratio_band_hist(hf, hr, edges, q=(0.05, 0.95), nbins=20, min_ref=400):
     hf, hr = np.asarray(hf, float), np.asarray(hr, float)
     result = {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None,
               "nbins_used": 0, "valid": False, "reason": None}
-    if not _valid_hist(hf) or not _valid_hist(hr):
+    if not valid_hist(hf) or not valid_hist(hr):
         return dict(result, reason="invalid_or_empty_histogram")
     cdf = np.cumsum(hr) / hr.sum()
     lo_i, hi_i = int(np.searchsorted(cdf, q[0])), int(np.searchsorted(cdf, q[1])) + 1

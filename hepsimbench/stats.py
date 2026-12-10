@@ -3,7 +3,9 @@
 Sample input: :func:`resid_stats`, :func:`mpv`, :func:`mpv_fit`, :func:`ratio_band`. Histogram input (fixed-edge
 histograms accumulated over shards, e.g. ROOT validation files): :func:`mpv_fit_hist`, :func:`hist_median`,
 :func:`ratio_band_hist` (the reference's quantile range in equal-index groups), :func:`ratio_band_content` (groups
-of equal reference content). Fractions: :func:`jeffreys`, :func:`fraction`.
+of equal reference content). Unpaired shape tests of two count histograms: :func:`chi2_uu` (ROOT Chi2Test "UU"),
+:func:`tri_disc` (bias-corrected triangular discrimination, a size-free shape distance). Fractions: :func:`jeffreys`,
+:func:`fraction`.
 """
 import warnings
 
@@ -236,3 +238,30 @@ def ratio_band_content(hf, hr, edges, lo, hi, nbins=20, min_ref=100):
             "max_abs_dev_minus_2sigma": float(np.maximum(np.abs(r - 1) - 2 * err, 0).max()),
             "chi2_ndf": float(np.sum(np.divide((r - 1) ** 2, err ** 2, out=np.full_like(r, np.inf), where=err > 0))
                               / ok.sum()), "nbins_used": int(ok.sum())}
+
+
+# ---------------------------------------------------------------- unpaired shape tests of two count histograms
+
+def chi2_uu(a, b):
+    """Two-sample homogeneity chi2 of unweighted histograms (ROOT Chi2Test "UU"): sum over bins filled in either of
+    (sqrt(B/A) a - sqrt(A/B) b)^2 / (a + b); a bin empty in one sample is bounded by the other's statistics, so a
+    large reference does not inflate it. Returns (chi2, ndf), (0.0, 0) when either histogram is empty."""
+    a, b = np.asarray(a, float).ravel(), np.asarray(b, float).ravel()
+    A, B = a.sum(), b.sum()
+    if A <= 0 or B <= 0:
+        return 0.0, 0
+    m = (a + b) > 0
+    num = (np.sqrt(B / A) * a[m] - np.sqrt(A / B) * b[m]) ** 2
+    return float((num / (a[m] + b[m])).sum()), int(m.sum() - 1)
+
+
+def tri_disc(a, b):
+    """Bias-corrected triangular discrimination of count arrays a [..., n] and b [n]: sum over bins of
+    ((p - q)^2 - a/A^2 - b/B^2) / (p + q), p = a/A, q = b/B; zero in expectation for the same parent shape whatever
+    the sample sizes. Returns one value per leading index of a."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    A, B = a.sum(-1, keepdims=True), b.sum()
+    pa, qb = a / A, b / B
+    den = pa + qb
+    num = (pa - qb) ** 2 - a / A ** 2 - b / B ** 2
+    return np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0).sum(-1)

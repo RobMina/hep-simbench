@@ -391,3 +391,18 @@ def test_ratio_bands_on_histograms():
     g2, b2 = stats.ratio_band_content(hs, hr, edges, -3, 3), stats.ratio_band_content(hw, hr, edges, -3, 3)
     assert g2["nbins_used"] == 20 and g2["max_abs_dev_minus_2sigma"] < 0.01 < b2["max_abs_dev_minus_2sigma"]
     assert stats.ratio_band_content(hs[:10], hr[:10], edges[:11], -6, -5)["nbins_used"] == 0
+
+
+def test_chi2_uu_and_tri_disc():
+    rng = np.random.default_rng(18)
+    a = rng.poisson(200, 30).astype(float)
+    c2, ndf = stats.chi2_uu(a, a)
+    assert c2 == 0.0 and ndf == 29
+    assert stats.chi2_uu(np.zeros(3), a[:3]) == (0.0, 0)
+    # same parent, different sizes: the bias-corrected distance averages to zero
+    p = rng.uniform(1, 5, 25)
+    p /= p.sum()
+    d = [float(stats.tri_disc(rng.multinomial(2000, p), rng.multinomial(20000, p))) for _ in range(400)]
+    assert abs(np.mean(d)) < 3 * np.std(d) / np.sqrt(len(d))
+    many = stats.tri_disc(rng.multinomial(2000, p, size=4), rng.multinomial(20000, p))
+    assert many.shape == (4,)

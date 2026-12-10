@@ -406,3 +406,29 @@ def test_chi2_uu_and_tri_disc():
     assert abs(np.mean(d)) < 3 * np.std(d) / np.sqrt(len(d))
     many = stats.tri_disc(rng.multinomial(2000, p, size=4), rng.multinomial(20000, p))
     assert many.shape == (4,)
+
+
+def test_paired_ratio_exact_zero_for_proportional_counts():
+    rng = np.random.default_rng(19)
+    a = rng.poisson(7, (9, 4)).astype(float) + 1
+    q = paired.paired_ratio(a, 3 * a)
+    assert np.all(q["ratio"] == 3) and np.all(q["ratio_se"] == 0)
+    e = rng.integers(10, 30, 9).astype(float)
+    s = np.outer(e, [1.0, 2.0, 0.0, 5.0])
+    q = paired.paired_ratio(s, 2 * s, exposure=e)      # difference exactly proportional to the exposure
+    assert np.all(q["difference_se"] == 0)
+    assert np.array_equal(q["difference"], np.array([1.0, 2.0, 0.0, 5.0]))
+
+
+def test_paired_ratio_sparse_units():
+    rng = np.random.default_rng(20)
+    a, b = _pairs(rng, 50)
+    a[:20] = 0
+    b[:20] = 0
+    full = paired.paired_ratio(a, b)
+    sparse = paired.paired_ratio(a[20:], b[20:], units=50)
+    for k in ("ratio", "ratio_se", "difference", "difference_se"):
+        assert sparse[k] == pytest.approx(full[k], rel=1e-12)
+    assert sparse["units"] == 50
+    with pytest.raises(ValueError):
+        paired.paired_ratio(a, b, units=10)

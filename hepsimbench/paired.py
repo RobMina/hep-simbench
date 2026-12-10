@@ -7,8 +7,9 @@ A *unit* is the independent resampling block: an event, a shard, or any cluster 
 One variance rule runs through the module (:func:`batch_var`): the variance of a sum over ``n`` units estimated from
 the units themselves, ``n/(n-1) sum_u (x_u - mean x)^2``. With it:
 
-- :func:`paired_ratio`: ratio of sums cand/ref with the delta-method error ``sqrt(batch_var(c_u - R a_u)) / sum a``,
-  the difference of sums (or per exposure unit) with its paired error; scalar or per bin (trailing axes);
+- :func:`paired_ratio`: ratio of sums R = C/A with the delta-method error ``sqrt(batch_var(c_u A - C a_u)) / A^2``
+  (= sqrt(batch_var(c_u - R a_u)) / A, cross-multiplied so proportional integer counts give exactly zero), the
+  difference of sums (or per exposure unit) with its paired error; scalar or per bin (trailing axes);
 - :func:`paired_mean`: the same for means over rows, cluster-robust when rows are grouped;
 - :func:`paired_hist`: per-bin paired chi2 over shards, ``chi2 = sum_b D_b^2 / var_b`` (null mean (S-1)/(S-3));
 - :func:`merge_tail`, :func:`paired_shape`: tail-merged per-bin pulls over shards;
@@ -92,40 +93,52 @@ def _units(ref, cand, clusters, exposure):
     return a, b, e
 
 
-def paired_ratio(ref, cand, clusters=None, exposure=None) -> dict:
+def _sum_var(x, units):
+    """batch_var of x over `units` units, of which only the first len(x) rows are listed (the rest are zero)."""
+    m = x.shape[0]
+    if units == m:
+        return batch_var(x)
+    mean = x.sum(axis=0) / units
+    return units / (units - 1) * (((x - mean) ** 2).sum(axis=0) + (units - m) * mean ** 2)
+
+
+def paired_ratio(ref, cand, clusters=None, exposure=None, units=None) -> dict:
     """cand/ref as a ratio of sums over paired units, and the difference of sums, with paired errors.
 
     ref, cand: per-row values (rows on axis 0; trailing axes are bins, compared bin by bin). clusters: optional unit
     label per row (rows of one unit are summed first: event- or shard-clustered errors); without it every row is a
     unit. exposure: optional per-row exposure (generated events, POT) common to both arms; the difference is then per
-    exposure unit, (C - A)/E, with the residual d_u - delta e_u.
+    exposure unit, (C - A)/E. units: total number of units when units with nothing in either arm are not listed
+    (sparse event lists; >= the number of listed units, no exposure).
 
-    ratio = C/A, ratio_se = sqrt(batch_var(c_u - ratio a_u)) / A (delta method; zero-activity units count);
-    difference = C - A (or (C - A)/E), difference_se = sqrt(batch_var(c_u - a_u)) (or sqrt(batch_var(d_u - delta e_u))/E).
-    Undefined values (A <= 0, E <= 0, fewer than two units) are None (scalar) or NaN (per bin). status is "ok" or
-    "undefined_zero_reference".
+    ratio = C/A with the delta-method error sqrt(batch_var(c_u A - C a_u)) / A^2; difference = C - A with
+    sqrt(batch_var(c_u - a_u)), or (C - A)/E with sqrt(batch_var((c_u - a_u) E - (C - A) e_u)) / E^2. The residuals
+    are cross-multiplied, so integer counts in exact proportion (to each other or to the exposure) give exactly zero
+    variance. Undefined values (A <= 0, E <= 0, fewer than two units) are None (scalar) or NaN (per bin); status is
+    "ok" or "undefined_zero_reference" (scalar only).
     """
     a, b, e = _units(ref, cand, clusters, exposure)
-    n = a.shape[0]
+    n = a.shape[0] if units is None else int(units)
+    if units is not None and (e is not None or n < a.shape[0]):
+        raise ValueError("units must be >= the listed units, and goes without exposure")
     A, B = a.sum(axis=0), b.sum(axis=0)
     vector = a.ndim > 1
     nan = np.full(np.shape(A), np.nan)
     good = A > 0
     ratio = np.divide(B, A, out=nan.copy(), where=good)
     if n > 1:
-        res = b - np.where(good, ratio, 0.0) * a
-        ratio_se = np.divide(np.sqrt(batch_var(res)), A, out=nan.copy(), where=good)
+        ratio_se = np.divide(np.sqrt(_sum_var(b * A - B * a, n)), A * A, out=nan.copy(), where=good)
     else:
         ratio_se = nan.copy()
     if e is None:
         diff = B - A
-        diff_se = np.sqrt(batch_var(b - a)) if n > 1 else nan.copy()
+        diff_se = np.sqrt(_sum_var(b - a, n)) if n > 1 else nan.copy()
     else:
         E = float(e.sum())
         diff = (B - A) / E if E > 0 else nan.copy()
         if n > 1 and E > 0:
             shape = (n,) + (1,) * (a.ndim - 1)
-            diff_se = np.sqrt(batch_var(b - a - diff * e.reshape(shape))) / E
+            diff_se = np.sqrt(batch_var((b - a) * E - (B - A) * e.reshape(shape))) / (E * E)
         else:
             diff_se = nan.copy()
     out = dict(units=int(n), ref=A, cand=B, ratio=ratio, ratio_se=ratio_se, difference=diff, difference_se=diff_se)

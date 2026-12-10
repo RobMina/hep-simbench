@@ -1,4 +1,12 @@
-"""Robust statistics shared by every comparison, so the numbers are consistent across analyses."""
+"""Robust statistics shared by every comparison, so the numbers are consistent across analyses.
+
+Sample input: :func:`resid_stats`, :func:`mpv`, :func:`mpv_fit`, :func:`ratio_band`. Histogram input (fixed-edge
+histograms accumulated over shards, e.g. ROOT validation files): :func:`mpv_fit_hist`, :func:`hist_median`,
+:func:`ratio_band_hist` (the reference's quantile range in equal-index groups), :func:`ratio_band_content` (groups
+of equal reference content). Fractions: :func:`jeffreys`, :func:`fraction`.
+"""
+import warnings
+
 import numpy as np
 
 
@@ -73,3 +81,158 @@ def ratio_band(fast, ref, q=(0.05, 0.95), nbins=20, min_ref=400):
     return {"max_abs_dev": float(np.abs(r - 1).max()),
             "max_abs_dev_minus_2sigma": float(np.maximum(np.abs(r - 1) - 2 * err, 0).max()),
             "nbins_used": int(ok.sum()), "edges": edges, "h_fast": hf, "h_ref": hr}
+
+
+# ---------------------------------------------------------------- fractions
+
+def jeffreys(k: int, n: int, cl: float = 0.6827):
+    """Central Jeffreys interval for k successes in n: Beta(k + 1/2, n - k + 1/2) quantiles (0/1 at the edges)."""
+    from scipy.stats import beta
+    if n <= 0:
+        return (float("nan"), float("nan"))
+    a = (1 - cl) / 2
+    lo = 0.0 if k == 0 else float(beta.ppf(a, k + 0.5, n - k + 0.5))
+    hi = 1.0 if k == n else float(beta.ppf(1 - a, k + 0.5, n - k + 0.5))
+    return lo, hi
+
+
+def fraction(flags, weights=None, cl: float = 0.6827) -> dict:
+    """k/n of a boolean array, with its Jeffreys interval (unweighted counts) and the weighted fraction if given."""
+    f = np.asarray(flags, bool)
+    k, n = int(f.sum()), int(f.size)
+    lo, hi = jeffreys(k, n, cl)
+    out = {"k": k, "n": n, "frac": k / n if n else float("nan"), "lo": lo, "hi": hi, "cl": cl}
+    if weights is not None:
+        w = np.asarray(weights, float)
+        out["frac_weighted"] = float((w * f).sum() / w.sum()) if w.sum() > 0 else float("nan")
+    return out
+
+
+# ---------------------------------------------------------------- histogram input
+
+def _valid_hist(h):
+    return bool(np.all(np.isfinite(h)) and np.all(h >= 0) and np.isfinite(h.sum()) and h.sum() > 0)
+
+
+def mpv_fit_hist(h, edges, lo_q=0.15, hi_q=0.70, scale0=0.15, maxfev=5000, min_entries=100):
+    """Moyal (Landau approximation) fit to the core of a fixed-edge histogram, with checks; a dict, never a raise.
+
+    Fit range: bins with the cumulative fraction in [lo_q, hi_q] (and content > 0), at least 4. Start: the peak bin
+    of the range, width scale0 x its centre. A fit is valid when it converges without an OptimizeWarning, has a
+    positive amplitude, width and MPV inside the fitted range, a positive-definite covariance, and a width, MPV error
+    and width error no larger than the range (else the core is not identified). Returns {"valid", "reason", "mpv",
+    "error", "scale_error", "nbins_fit", "range", "parameters"}; reason is None when valid.
+    """
+    from scipy.optimize import OptimizeWarning, curve_fit
+    h = np.asarray(h, float)
+    edges = np.asarray(edges, float)
+    c = 0.5 * (edges[:-1] + edges[1:])
+    result = {"valid": False, "reason": None, "mpv": None, "error": None, "nbins_fit": 0}
+    if not _valid_hist(h) or h.sum() < min_entries:
+        return dict(result, reason="invalid_or_insufficient_histogram")
+    cdf = np.cumsum(h) / h.sum()
+    sel = (cdf >= lo_q) & (cdf <= hi_q) & (h > 0)
+    result["nbins_fit"] = int(sel.sum())
+    if sel.sum() < 4:
+        return dict(result, reason="insufficient_fit_bins")
+    lo, hi = float(c[sel][0]), float(c[sel][-1])
+    width = hi - lo
+    result["range"] = [lo, hi]
+
+    def moyal(x, a, mu, sig):
+        z = (x - mu) / sig
+        return a * np.exp(-0.5 * (z + np.exp(-z)))
+
+    k = int(np.argmax(np.where(sel, h, 0)))
+    p0 = (h[k] / np.exp(-0.5), c[k], scale0 * c[k])
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OptimizeWarning)
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                par, cov = curve_fit(moyal, c[sel], h[sel], p0=p0, sigma=np.sqrt(h[sel]),
+                                     absolute_sigma=True, maxfev=maxfev)
+    except (RuntimeError, ValueError, TypeError, OptimizeWarning):
+        return dict(result, reason="fit_failed")
+    result["parameters"] = np.asarray(par).tolist()
+    if not np.all(np.isfinite(par)) or par[0] <= 0 or par[2] <= 0 or par[1] <= 0 or not lo <= par[1] <= hi:
+        return dict(result, reason="unphysical_or_out_of_core_fit")
+    if not np.all(np.isfinite(cov)) or not np.allclose(cov, cov.T) or np.any(np.linalg.eigvalsh(cov) <= 0):
+        return dict(result, reason="invalid_covariance")
+    error = float(np.sqrt(cov[1, 1]))
+    scale_error = float(np.sqrt(cov[2, 2]))
+    result.update(mpv=float(par[1]), error=error, scale_error=scale_error)
+    if par[2] > width or error > width or scale_error > width:
+        return dict(result, reason="unidentified_core_fit")
+    return dict(result, valid=True)
+
+
+def hist_median(h, edges, min_entries=50):
+    """Median by linear interpolation in the cumulative histogram, and its large-sample error 1/(2 f(m) sqrt(N))
+    with the density f averaged over +-5 bins around the median; (nan, nan) below min_entries."""
+    h = np.asarray(h, float)
+    n = h.sum()
+    if n < min_entries:
+        return float("nan"), float("nan")
+    cdf = np.r_[0.0, np.cumsum(h)] / n
+    m = float(np.interp(0.5, cdf, edges))
+    k = min(int(np.searchsorted(edges, m, "right")) - 1, len(h) - 1)
+    lo, hi = max(k - 5, 0), min(k + 6, len(h))
+    dens = h[lo:hi].sum() / n / (edges[hi] - edges[lo])
+    return m, float(1.0 / (2.0 * dens * np.sqrt(n))) if dens > 0 else float("nan")
+
+
+def ratio_band_hist(hf, hr, edges, q=(0.05, 0.95), nbins=20, min_ref=400):
+    """ratio_band on fixed-edge histograms: fast/ref of unit-normalised histograms over the reference's q-range,
+    the range's bins split into nbins groups of equal bin count; groups with >= min_ref reference entries are used.
+
+    Returns {"valid", "reason", "max_abs_dev", "max_abs_dev_minus_2sigma", "chi2_ndf", "nbins_used", "range"}; an
+    empty candidate group in a used group is invalid (no ratio)."""
+    hf, hr = np.asarray(hf, float), np.asarray(hr, float)
+    result = {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None,
+              "nbins_used": 0, "valid": False, "reason": None}
+    if not _valid_hist(hf) or not _valid_hist(hr):
+        return dict(result, reason="invalid_or_empty_histogram")
+    cdf = np.cumsum(hr) / hr.sum()
+    lo_i, hi_i = int(np.searchsorted(cdf, q[0])), int(np.searchsorted(cdf, q[1])) + 1
+    groups = np.array_split(np.arange(lo_i, min(hi_i, len(hr))), nbins)
+    rf = np.array([hf[g].sum() for g in groups if len(g)])
+    rr = np.array([hr[g].sum() for g in groups if len(g)])
+    ok = rr >= min_ref
+    result.update(nbins_used=int(ok.sum()), range=[float(edges[lo_i]), float(edges[min(hi_i, len(hr))])])
+    if not ok.any():
+        return dict(result, reason="no_populated_comparison_bins")
+    if np.any(rf[ok] == 0):
+        return dict(result, reason="empty_candidate_comparison_bin")
+    r = (rf[ok] / hf.sum()) / (rr[ok] / hr.sum())
+    err = r * np.sqrt(1 / rf[ok] + 1 / rr[ok])
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        chi2 = float(np.sum(((r - 1) / err) ** 2) / ok.sum())
+    if not np.isfinite(chi2):
+        return dict(result, reason="nonfinite_ratio_statistic")
+    return dict(result, valid=True, chi2_ndf=chi2, max_abs_dev=float(np.abs(r - 1).max()),
+                max_abs_dev_minus_2sigma=float(np.maximum(np.abs(r - 1) - 2 * err, 0).max()))
+
+
+def ratio_band_content(hf, hr, edges, lo, hi, nbins=20, min_ref=100):
+    """fast/ref of unit-normalised fixed-edge spectra in nbins groups of equal reference content over [lo, hi).
+
+    Returns {"max_abs_dev", "max_abs_dev_minus_2sigma", "chi2_ndf", "nbins_used"} (None values when the reference
+    holds fewer than nbins x min_ref entries or no group reaches min_ref)."""
+    hf, hr = np.asarray(hf, float), np.asarray(hr, float)
+    i0, i1 = int(np.searchsorted(edges, lo)), int(np.searchsorted(edges, hi))
+    hf, hr = hf[i0:i1], hr[i0:i1]
+    if hr.sum() < nbins * min_ref:
+        return {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None, "nbins_used": 0}
+    cdf = np.cumsum(hr) / hr.sum()
+    cut = np.searchsorted(cdf, np.arange(1, nbins) / nbins)
+    rf = np.array([a.sum() for a in np.split(hf, cut)])
+    rr = np.array([a.sum() for a in np.split(hr, cut)])
+    ok = rr >= min_ref
+    if not ok.any():
+        return {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None, "nbins_used": 0}
+    r = (rf[ok] / max(hf.sum(), 1)) / (rr[ok] / hr.sum())
+    err = r * np.sqrt(1 / np.maximum(rf[ok], 1) + 1 / rr[ok])
+    return {"max_abs_dev": float(np.abs(r - 1).max()),
+            "max_abs_dev_minus_2sigma": float(np.maximum(np.abs(r - 1) - 2 * err, 0).max()),
+            "chi2_ndf": float(np.sum(np.divide((r - 1) ** 2, err ** 2, out=np.full_like(r, np.inf), where=err > 0))
+                              / ok.sum()), "nbins_used": int(ok.sum())}

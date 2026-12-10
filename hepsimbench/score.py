@@ -20,6 +20,9 @@ hists.json: {"hists": {key: H}, "yields": {name: Y}}, where H is one of
 - values: {"edges": [...], "values": [...], "errors": [...]} (a table or a derived quantity with its own per-bin
   error, e.g. a light-yield table, a rate per POT; a flattened N-d table takes edges 0..n and may carry "shape");
 - efficiency: {"edges": [...], "passed": [...], "total": [...]} (per-bin binomial, e.g. inefficiency per momentum bin);
+- clustered: {"edges": [...], "counts": [...], "sumw2": [...]}, a counts histogram whose entries come in clusters
+  (one event fills a bin several times: steps, hits, photons), sumw2_b = sum over clusters of n_cb^2 (the exact
+  clustered variance of the bin count; hepsimbench.paired.clustered_counts / clustered_hist give both);
 and Y is a count, {"shards": {shard_id: count}}, or a measured value {"value": v, "error": e} (e.g. stops per POT).
 hists.json may also hold "peaks": {name: H} (counts or shards): the scorer fits the peak position of H in each arm
 (a Gaussian-core fit, gauss_core: a Gaussian fitted to the bin counts with weights 1/n over the window
@@ -42,6 +45,9 @@ Statistics, per histogram:
   min_count entries in both arms together, ndf = bins - 1, chi2/ndf reported x (S-3)/(S-1), p from the raw sum
   (a paired shape comparison per shard).
 - values: chi2 = sum (v1 - v2)^2 / (e1^2 + e2^2) over bins with a positive error sum, ndf = those bins;
+- clustered: as counts with the clustered variances in place of the Poisson ones: mode "same_events"
+  chi2 = sum (n1 - n2)^2 / (w1 + w2), mode "shape" chi2 = sum (n1 - s n2)^2 / (w1 + s^2 w2), ndf = bins - 1, over
+  bins with w1 + w2 > 0 (the arms are treated as independent, so a same-events comparison is conservative);
 - efficiency: e = passed / total per arm, var = e (1 - e) / total with e moved to 1/(2 total) at 0 and 1, chi2 = sum
   (e1 - e2)^2 / (var1 + var2) over bins with total > 0 in both arms.
 Flag rule: chi2/ndf > max(2, 3 x floor) and p < 1e-3, where the floor is the same statistic for the floor
@@ -88,6 +94,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+from .paired import batch_var
 
 DTYPES = ("float32", "float64")
 P_FLAG = 1e-3
@@ -169,6 +177,10 @@ def kind_of(h: dict, name: str = "") -> str:
         return "values"
     if "passed" in h:
         return "efficiency"
+    if "sumw2" in h:
+        if "shards" in h:
+            raise ScoreError(f"{name}: sumw2 goes with counts, not shards (shards already carry the clustering)")
+        return "clustered"
     if "counts" in h or "shards" in h:
         return "counts"
     raise ScoreError(f"{name}: needs counts, shards, values+errors or passed+total")
@@ -216,6 +228,27 @@ def _eff_stat(ref: dict, cand: dict, name: str) -> dict:
     return _finish(float(((e1 - e2)[use] ** 2 / (w1 + w2)[use]).sum()), int(use.sum()), "efficiency")
 
 
+def _clustered_stat(ref: dict, cand: dict, mode: str, min_count: float, name: str) -> dict:
+    n1, n2 = _bins(ref, name), _bins(cand, name)
+    w1, w2 = _vec(ref, "sumw2", name), _vec(cand, "sumw2", name)
+    if np.any(w1 < 0) or np.any(w2 < 0):
+        raise ScoreError(f"{name}: sumw2 must be >= 0")
+    if mode == "shape":
+        N1, N2 = n1.sum(), n2.sum()
+        if N1 <= 0 or N2 <= 0:
+            return {"chi2": None, "ndf": 0, "chi2ndf": None, "p": None, "kind": "empty"}
+        s = N1 / N2
+        den = w1 + s * s * w2
+        use = (den > 0) & (n1 >= min_count)
+        return _finish(float(((n1 - s * n2)[use] ** 2 / den[use]).sum()), max(int(use.sum()) - 1, 0),
+                       "clustered_shape")
+    if mode != "same_events":
+        raise ScoreError(f"unknown mode {mode!r}")
+    den = w1 + w2
+    use = (den > 0) & (n1 >= min_count)
+    return _finish(float(((n1 - n2)[use] ** 2 / den[use]).sum()), int(use.sum()), "clustered")
+
+
 def statistic(ref: dict, cand: dict, mode: str = "same_events", min_count: float = 0, name: str = "") -> dict:
     """(chi2, ndf, chi2/ndf, p, kind) of the candidate against the reference histogram."""
     _check_edges(ref, cand, name)
@@ -226,6 +259,8 @@ def statistic(ref: dict, cand: dict, mode: str = "same_events", min_count: float
         return _values_stat(ref, cand, name)
     if k1 == "efficiency":
         return _eff_stat(ref, cand, name)
+    if k1 == "clustered":
+        return _clustered_stat(ref, cand, mode, min_count, name)
     n1, n2 = _bins(ref, name), _bins(cand, name)
     shared = sorted(set(ref.get("shards", {})) & set(cand.get("shards", {})))
     if len(shared) >= 3:
@@ -239,7 +274,7 @@ def statistic(ref: dict, cand: dict, mode: str = "same_events", min_count: float
             if ta <= 0:
                 return _finish(0.0, 0, "empty")
             d = b * (ta / tb) - a
-            var = S / (S - 1) * ((d - d.mean(axis=0)) ** 2).sum(axis=0)
+            var = batch_var(d)
             use = (var > 0) & ((a + b).sum(axis=0) >= max(min_count, 1e-300))
             ndf = int(use.sum()) - 1
             if ndf <= 0:
@@ -249,7 +284,7 @@ def statistic(ref: dict, cand: dict, mode: str = "same_events", min_count: float
             return {"chi2": raw, "ndf": ndf, "chi2ndf": raw / ndf * (S - 3) / (S - 1), "p": chi2_sf(raw, ndf),
                     "kind": f"paired_shape_{S}_shards"}
         d = b - a
-        var = S / (S - 1) * ((d - d.mean(axis=0)) ** 2).sum(axis=0)
+        var = batch_var(d)
         use = (var > 0) & (a.sum(axis=0) >= max(min_count, 1e-300))
         chi2, ndf, kind = float((d.sum(axis=0)[use] ** 2 / var[use]).sum()), int(use.sum()), f"paired_{S}_shards"
     elif mode == "shape":
@@ -544,8 +579,7 @@ def yield_ratio(ref, cand, tol: float, name: str = "") -> dict:
     shared = sorted(set(rs or {}) & set(cs or {}))
     if len(shared) >= 2:
         d = np.array([cs[s] - rs[s] for s in shared])
-        S = len(shared)
-        se = math.sqrt(S / (S - 1) * ((d - d.mean()) ** 2).sum()) / r
+        se = math.sqrt(batch_var(d)) / r
     else:
         se = ratio * math.sqrt(1 / r + 1 / max(c, 1))
     return {"ratio": ratio, "se": se, "pass": abs(ratio - 1) - 3 * se <= tol}

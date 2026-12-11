@@ -15,6 +15,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .paired import shard_hist
+from .score import shards_entry
+
 WORKFLOWS = {"WA": {"stock_rate_per_slot": 12.5, "mode": "same_events", "boundary": "toy primaries -> toy hits"},
              "WB": {"stock_rate_per_slot": 3.2, "mode": "shape", "boundary": "toy hits -> toy tracks"}}
 HISTS = {"energy": (40, 0.0, 10.0, lambda c: np.exp(-c / 2.5)),
@@ -43,12 +46,8 @@ PEAK_FIT_EDGES = np.arange(40.0, 116.0, 1.0)
 FEATURES = ("energy", "x", "y", "size", "seed_frac")
 
 
-def _shard_hist(shard, values, edges, n_shards):
-    return np.histogram2d(shard, values, bins=[np.arange(n_shards + 1) - 0.5, edges])[0]
-
-
-def _shards(rows) -> dict:
-    return {f"b{i:05d}": [float(v) for v in row] for i, row in enumerate(rows)}
+_shard_hist = shard_hist
+_shards = shards_entry
 
 
 def _peak_arm(seed: int, shift: float = 0.0, scale: float = 1.0) -> tuple[dict, dict]:

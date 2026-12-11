@@ -522,7 +522,7 @@ def test_tri_disc_unbiased_small_samples():
     rng = np.random.default_rng(22)
     for k, A, B in ((2, 100, 100), (5, 200, 2000)):
         p = np.full(k, 1.0 / k)
-        d = stats.tri_disc(rng.multinomial(A, p, size=20000), rng.multinomial(B, p))
+        d = np.array([float(stats.tri_disc(rng.multinomial(A, p), rng.multinomial(B, p))) for _ in range(5000)])
         old_bias = (1 / A + 1 / B) / 2          # what subtracting the Poisson variance left behind
         assert abs(d.mean()) < 0.25 * old_bias
 

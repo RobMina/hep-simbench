@@ -10,7 +10,10 @@ every commit of a fast simulation: *is it still right, and how much faster is it
 | `hepsimbench.score` | scores a fast arm against stock on the same generated events: **validity** (histograms flagged against a reseeded-stock floor, yields with tolerances and a statistical-power rule), **throughput multiplier** (warm rate over the stock rate per single-core grid slot), **cost per event** (private scoring only); both float32 and float64 required. NumPy only, so a Codabench worker runs it unchanged |
 | `hepsimbench.bench` | warm-rate timer: three passes in one process, device synchronised before the clock stops; setup, warm rate, N10 (the job size at which setup is 10 % of the time), device label (GPU model and MIG profile, or CPU model), JAX compiles per pass, fresh inputs per pass; experiment hooks through `Extension` |
 | `hepsimbench.approximations` | every model that stands in for stock declared once, with its levels, a `default`/`fast`/`fidelity` preset scheme, and a provenance record per run |
-| `hepsimbench.stats` | robust residual statistics and most-probable-value fits |
+| `hepsimbench.stats` | robust residual statistics, most-probable-value fits and ratio bands from samples or fixed-edge histograms, Jeffreys intervals |
+| `hepsimbench.paired` | paired fast-vs-stock statistics on shared events or shards: one ratio-of-sums / difference estimator with event- or shard-clustered errors (`paired_ratio`, `paired_mean`), paired per-shard histograms and shapes, delete-one-group jackknife, paired-shard bootstrap of shapes, ECDF quantile shift, event-clustered histograms |
+| `hepsimbench.nulls` | sign-flip nulls shared by every histogram of a comparison and family-wise limits from gamma tails |
+| `hepsimbench.match` | joins and lookups on multi-column integer keys, SciPy-free two-sample KS |
 | `hepsimbench.from_root` | 1D ROOT histograms (validation or DQM files) to the scorer's `hists.json`, one shard per file |
 | `hepsimbench.codabench` | a Codabench results-submission bundle with leaderboard columns per workflow and dtype |
 | `hepsimbench.synthetic` | a synthetic reference and three submissions (good, shifted, slow), used by the tests and the dry run |
@@ -40,6 +43,7 @@ reference/<W>/reference.json          stock_rate_per_slot, boundary, mode, yield
 | counts | `edges` + `counts`, or `edges` + `shards` | mode `same_events` (both arms on the same events, no scaling), `shape` (scaled to the reference total), or paired per shard when both arms carry shards (with `shape`: the paired shape test) |
 | values | `edges` + `values` + `errors` | sum (v1 - v2)^2 / (e1^2 + e2^2): tables and derived quantities with their own errors |
 | efficiency | `edges` + `passed` + `total` | per-bin binomial difference |
+| clustered | `edges` + `counts` + `sumw2` | counts whose entries come in clusters (steps or hits of one event): the clustered variance sum over clusters of n^2 replaces the Poisson one, in either mode |
 
 A histogram is flagged when chi2/ndf > max(2, 3 x floor) and p < 1e-3. A yield (a count, per-shard counts, or a
 measured `{"value", "error"}`) passes when |ratio - 1| - 3 se <= its tolerance. Validity per workflow and dtype is

@@ -296,6 +296,18 @@ def time_passes(func, events, passes=3, args=(), kwargs=None, sync=device_sync, 
     return measure_passes(func, events, passes, args, kwargs, sync, clock, inputs)["pass_s"]
 
 
+def timed(func, *args, sync=device_sync, clock=time.perf_counter, **kwargs):
+    """One synchronised call: (result, wall seconds of func(*args, **kwargs) up to sync(result)).
+
+    For pass loops that inspect each pass's output between passes (fingerprints, profiles, traces, written files),
+    where measure_passes (which drops the results) does not fit. sync=None skips synchronisation (host results)."""
+    begin = clock()
+    result = func(*args, **kwargs)
+    if sync is not None:
+        sync(result)
+    return result, clock() - begin
+
+
 def summarise(times, events):
     """Setup seconds, warm events/s and N10 from per-pass wall times."""
     warm = times[1:]

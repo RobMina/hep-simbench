@@ -44,9 +44,14 @@ def batch_var(x, axis=0):
 
 
 def cluster_index(groups):
-    """(unique group labels, inverse index of each row) for any 1-D array of labels (ints, strings, tuples via
-    np.unique on a structured or void view)."""
-    return np.unique(np.asarray(groups), return_inverse=True)
+    """(unique group labels, inverse index of each row) for a 1-D array of labels (ints, strings, structured) or a
+    2-D integer array with one multi-column label per row (e.g. run, subrun, event), joined through its rows."""
+    g = np.asarray(groups)
+    if g.ndim == 2:
+        from .match import as_void
+        u, inv = np.unique(as_void(g), return_inverse=True)
+        return u, inv.ravel()
+    return np.unique(g, return_inverse=True)
 
 
 def cluster_sums(x, inverse, n=None):
@@ -115,8 +120,8 @@ def paired_ratio(ref, cand, clusters=None, exposure=None, units=None) -> dict:
     sqrt(batch_var(c_u - a_u)), or (C - A)/E with sqrt(batch_var((c_u - a_u) E - (C - A) e_u)) / E^2. The residuals
     are cross-multiplied, so integer counts in exact proportion (to each other or to the exposure) give exactly zero
     variance. Undefined values (A <= 0, E <= 0, fewer than two units) are None (scalar) or NaN (per bin); status is
-    "ok" or "undefined_zero_reference" (scalar only). Nonfinite inputs propagate (NumPy convention); validate first
-    where they must be refused.
+    "ok" or "undefined_zero_reference" (scalar only; a NaN reference total also reports it). Nonfinite inputs
+    propagate (NumPy convention); validate first where they must be refused.
     """
     a, b, e = _units(ref, cand, clusters, exposure)
     n = a.shape[0] if units is None else int(units)
@@ -172,8 +177,9 @@ def paired_hist(ref, cand, min_count=0) -> dict:
     """Paired per-shard histogram comparison: ref, cand (shards, bins) on the same shards.
 
     d_sb = c_sb - a_sb, D_b = sum_s d_sb, var_b = batch_var(d)_b; chi2 = sum_b D_b^2 / var_b over bins with var_b > 0
-    and at least min_count reference entries. With a variance estimated from S shards a correct arm has
-    <chi2/ndf> = (S-1)/(S-3) (``expected_chi2_ndf``), not 1.
+    and at least min_count reference entries (min_count=0 keeps bins with no reference entries; the scorer's shard
+    statistic drops them). With a variance estimated from S shards a correct arm has <chi2/ndf> = (S-1)/(S-3)
+    (``expected_chi2_ndf``), not 1. chi2_ndf is 0.0 when no bin is usable (ndf = 0).
     """
     a, b = np.asarray(ref, float), np.asarray(cand, float)
     if a.ndim != 2 or a.shape != b.shape or a.shape[0] < 2:
@@ -191,8 +197,8 @@ def paired_hist(ref, cand, min_count=0) -> dict:
 
 
 def merge_tail(F, R, min_ref=25):
-    """Merge bins from the top down until every merged bin's reference sum is at least min_ref (the last group joins
-    its lower neighbour). Returns (F, R, groups: list of original bin indices per merged bin)."""
+    """Merge bins from the top down until every merged bin's reference sum is at least min_ref (leftover low bins
+    short of min_ref join the lowest complete group above them). Returns (F, R, groups: list of original bin indices per merged bin)."""
     tot = R.sum(0)
     groups, cur, acc = [], [], 0.0
     for b in range(len(tot) - 1, -1, -1):
@@ -241,6 +247,7 @@ def jackknife_se(replicas, axis=0):
 def jackknife(fn, groups):
     """Delete-one-group jackknife standard error of fn(mask) over the distinct values of ``groups`` (the mask keeps
     every row but those of one group); nan with fewer than two groups."""
+    groups = np.asarray(groups)
     g = np.unique(groups)
     if g.size < 2:
         return float("nan")
@@ -310,13 +317,13 @@ def bootstrap_shapes(ref, cand, *, replicas=10000, seed=12345, batch_size=256, c
     Replicas with an empty total are counted and dropped. Bounded matrix batches, no per-replica Python work beyond
     the batch loop. Arrays are returned as NumPy arrays (callers serialise).
     """
-    if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 2:
+    if isinstance(replicas, (bool, np.bool_)) or not isinstance(replicas, (int, np.integer)) or replicas < 2:
         raise ValueError("replicas must be an integer >= 2")
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+    if isinstance(batch_size, (bool, np.bool_)) or not isinstance(batch_size, (int, np.integer)) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
     if not np.isfinite(confidence) or not 0 < confidence < 1:
         raise ValueError("confidence must be strictly between zero and one")
-    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+    if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)) or seed < 0:
         raise ValueError("seed must be a nonnegative integer")
     a, b = np.asarray(ref, dtype=float), np.asarray(cand, dtype=float)
     if a.ndim != 2 or a.shape != b.shape or a.shape[0] < 2 or a.shape[1] < 1:
@@ -434,6 +441,8 @@ def cdf_shift(tf, ts, cf=None, cs=None, levels=(0.1, 0.5, 0.9), window=1.0):
     dens = np.maximum((cdf(srt_s, qs + window) - cdf(srt_s, qs - window)) / (2.0 * window), 1e-12)
     Ff, Fs = cdf(srt_f, qs), cdf(srt_s, qs)
     shift = -(Ff - Fs) / dens
+    if (cf is None) != (cs is None):
+        raise ValueError("give cluster ids for both arms or for neither (defaults would collide with real ids)")
     cf = np.arange(len(tf)) if cf is None else np.asarray(cf)
     cs = (np.arange(len(ts)) + len(tf)) if cs is None else np.asarray(cs)
     keys, inv = np.unique(np.concatenate([cf, cs]), return_inverse=True)
@@ -451,27 +460,43 @@ def cdf_shift(tf, ts, cf=None, cs=None, levels=(0.1, 0.5, 0.9), window=1.0):
 
 # ---------------------------------------------------------------- event-clustered histograms
 
+def _cell_keys(clusters, idx, nbins):
+    """cluster * nbins + bin as int64, refusing ids that would wrap: non-integral, or |id| >= 2**63 / nbins."""
+    c = np.asarray(clusters)
+    if c.size:
+        if c.dtype.kind == "f" and not np.all(np.isfinite(c) & (c == np.floor(c))):
+            raise ValueError("cluster ids must be integers")
+        if c.dtype.kind not in "iuf" or max(abs(int(c.min())), abs(int(c.max()))) >= np.iinfo(np.int64).max // max(nbins, 1):
+            raise ValueError("cluster ids must be integers with |id| < 2**63 / nbins (use dense indices, e.g. the "
+                             "inverse of np.unique(..., return_inverse=True))")
+    return c.astype(np.int64) * nbins + idx
+
+
 def clustered_counts(clusters, idx, nbins):
     """Entries per bin and the exact clustered second moment sum_c n_cb^2, from the cluster (event) id and the bin
-    index of each entry. Returns (n [nbins], sumw2 [nbins]); var(n_b) is estimated by sumw2_b."""
+    index of each entry (0 <= idx < nbins). Returns (n [nbins], sumw2 [nbins]); var(n_b) is estimated by sumw2_b.
+    Cluster ids are integers with |id| < 2**63 / nbins (dense indices; large hashed keys would wrap and raise)."""
+    idx = np.asarray(idx)
+    if idx.size and (idx.min() < 0 or idx.max() >= nbins):
+        raise ValueError("bin indices must lie in [0, nbins)")
     n = np.bincount(idx, minlength=nbins).astype(float)
     if not len(idx):
         return n, np.zeros(nbins)
-    u, c = np.unique(np.asarray(clusters, np.int64) * nbins + idx, return_counts=True)
+    u, c = np.unique(_cell_keys(clusters, idx, nbins), return_counts=True)
     return n, np.bincount(u % nbins, weights=c.astype(float) ** 2, minlength=nbins)
 
 
 def clustered_hist(x, clusters, edges):
     """Histogram of x with its per-(cluster, bin) counts: (N_b, sum_c n_cb^2, keys c * nbin + b, n_cb).
 
-    Bins follow numpy.histogram (last bin closed); entries outside the edges or not finite are dropped. The keys and
-    per-cell counts feed :func:`paired_sumsq`."""
+    Bins follow numpy.histogram (last bin closed); entries outside the edges or not finite are dropped. Cluster ids
+    as in :func:`clustered_counts`. The keys and per-cell counts feed :func:`paired_sumsq`."""
     x = np.asarray(x, float)
     nb = len(edges) - 1
     b = np.searchsorted(edges, x, side="right") - 1
     b = np.where(x == edges[-1], nb - 1, b)
     m = (b >= 0) & (b < nb) & np.isfinite(x)
-    k, n = np.unique(np.asarray(clusters, np.int64)[m] * nb + b[m], return_counts=True)
+    k, n = np.unique(_cell_keys(np.asarray(clusters)[m], b[m], nb), return_counts=True)
     N = np.bincount(k % nb, weights=n, minlength=nb)
     V = np.bincount(k % nb, weights=n.astype(float) ** 2, minlength=nb)
     return N, V, k, n
@@ -506,7 +531,8 @@ def chi2ndf(n1, n2, var=None):
 
 def binomial_ratio(k1, n1, k2, n2):
     """Two independent binomial fractions a = k1/n1 (reference), b = k2/n2 (candidate) and b/a with the
-    propagated error (independent samples, not paired)."""
+    propagated error (independent samples, not paired). Needs n1, n2 > 0 and k1 > 0 (Python ints raise
+    ZeroDivisionError otherwise, NumPy scalars give inf/nan)."""
     a, b = k1 / n1, k2 / n2
     ea, eb = np.sqrt(a * (1 - a) / n1), np.sqrt(b * (1 - b) / n2)
     return dict(ref=a, ref_err=ea, cand=b, cand_err=eb, ratio=b / a, ratio_err=b / a * np.hypot(ea / a, eb / b))

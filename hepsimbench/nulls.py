@@ -32,7 +32,11 @@ def bias_factor(n):
 
 
 def t2_mean(D, S2, n):
-    """chi2/ndf = mean over bins of D^2 / var, var from the sum S2 of squares and the sum D over n shards."""
+    """chi2/ndf = mean over bins of D^2 / var, var from the sum S2 of squares and the sum D over n shards.
+
+    Every bin counts (a bin with no spread enters through the 1e-12 floor), unlike paired.paired_hist, which drops
+    bins without variance; pass float64 sums (S2 - D^2/n cancels). Meant for statistics compared against their own
+    sign-flip null, where the same bins enter both."""
     var = n / (n - 1.0) * (S2 - D ** 2 / n)
     return (D ** 2 / np.maximum(var, 1e-12)).mean(-1)
 
@@ -45,7 +49,7 @@ def flips(nflip, n, seed=20261101):
 def gamma_fit(t):
     """Shape and scale matching the mean and variance of a null sample; None for a null without spread."""
     m, v = float(t.mean()), float(t.var())
-    return None if v <= 0 or m <= 0 else (m * m / v, v / m)
+    return (m * m / v, v / m) if v > 0 and m > 0 else None   # None also for an empty or NaN null
 
 
 def family_limits(obs, null, alpha):

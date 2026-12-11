@@ -113,6 +113,8 @@ def jeffreys(k: int, n: int, cl: float = 0.6827):
     from scipy.stats import beta
     if n <= 0:
         return (float("nan"), float("nan"))
+    if not 0 <= k <= n:
+        raise ValueError(f"need 0 <= k <= n, got k={k}, n={n}")
     a = (1 - cl) / 2
     lo = 0.0 if k == 0 else float(beta.ppf(a, k + 0.5, n - k + 0.5))
     hi = 1.0 if k == n else float(beta.ppf(1 - a, k + 0.5, n - k + 0.5))
@@ -145,7 +147,9 @@ def mpv_fit_hist(h, edges, lo_q=0.15, hi_q=0.70, scale0=0.15, maxfev=5000, min_e
     of the range, width scale0 x its centre. A fit is valid when it converges without an OptimizeWarning, has a
     positive amplitude, width and MPV inside the fitted range, a positive-definite covariance, and a width, MPV error
     and width error no larger than the range (else the core is not identified). Returns {"valid", "reason", "mpv",
-    "error", "scale_error", "nbins_fit", "range", "parameters"}; reason is None when valid.
+    "error", "scale_error", "nbins_fit", "range", "parameters"}; reason is None when valid. Every return holds
+    "valid", "reason", "mpv", "error" and "nbins_fit"; "range" is added once the fit range is known, "parameters"
+    once a fit converged, "scale_error" with a usable covariance (read the optional keys with .get).
     """
     from scipy.optimize import OptimizeWarning, curve_fit
     h = np.asarray(h, float)
@@ -209,8 +213,8 @@ def ratio_band_hist(hf, hr, edges, q=(0.05, 0.95), nbins=20, min_ref=400):
     """ratio_band on fixed-edge histograms: fast/ref of unit-normalised histograms over the reference's q-range,
     the range's bins split into nbins groups of equal bin count; groups with >= min_ref reference entries are used.
 
-    Returns {"valid", "reason", "max_abs_dev", "max_abs_dev_minus_2sigma", "chi2_ndf", "nbins_used", "range"}; an
-    empty candidate group in a used group is invalid (no ratio)."""
+    Returns {"valid", "reason", "max_abs_dev", "max_abs_dev_minus_2sigma", "chi2_ndf", "nbins_used"}, plus "range"
+    once the histograms are usable; an empty candidate group in a used group is invalid (no ratio)."""
     hf, hr = np.asarray(hf, float), np.asarray(hr, float)
     result = {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None,
               "nbins_used": 0, "valid": False, "reason": None}
@@ -248,7 +252,7 @@ def ratio_band_content(hf, hr, edges, lo, hi, nbins=20, min_ref=100):
     if hr.sum() < nbins * min_ref:
         return {"max_abs_dev": None, "max_abs_dev_minus_2sigma": None, "chi2_ndf": None, "nbins_used": 0}
     cdf = np.cumsum(hr) / hr.sum()
-    cut = np.searchsorted(cdf, np.arange(1, nbins) / nbins)
+    cut = np.searchsorted(cdf, np.arange(1, nbins) / nbins, side="right")   # a bin that completes a quantile stays below
     rf = np.array([a.sum() for a in np.split(hf, cut)])
     rr = np.array([a.sum() for a in np.split(hr, cut)])
     ok = rr >= min_ref
@@ -279,11 +283,14 @@ def chi2_uu(a, b):
 
 def tri_disc(a, b):
     """Bias-corrected triangular discrimination of count arrays a [..., n] and b [n]: sum over bins of
-    ((p - q)^2 - a/A^2 - b/B^2) / (p + q), p = a/A, q = b/B; zero in expectation for the same parent shape whatever
-    the sample sizes. Returns one value per leading index of a."""
+    ((p - q)^2 - p (1 - p)/(A - 1) - q (1 - q)/(B - 1)) / (p + q), p = a/A, q = b/B. The numerator is unbiased for
+    the squared shape difference under multinomial sampling, so the value is near zero for the same parent shape
+    whatever the sample sizes (the denominator's own noise leaves a small residual). One value per leading index
+    of a."""
     a, b = np.asarray(a, float), np.asarray(b, float)
     A, B = a.sum(-1, keepdims=True), b.sum()
     pa, qb = a / A, b / B
     den = pa + qb
-    num = (pa - qb) ** 2 - a / A ** 2 - b / B ** 2
+    # unbiased multinomial variances of the unit-normalised shapes: p (1 - p) / A estimated by p^ (1 - p^) / (A - 1)
+    num = (pa - qb) ** 2 - pa * (1 - pa) / np.maximum(A - 1, 1) - qb * (1 - qb) / max(B - 1, 1)
     return np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0).sum(-1)

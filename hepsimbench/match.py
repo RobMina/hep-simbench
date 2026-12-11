@@ -25,7 +25,8 @@ def join(ka, kb):
 
 
 def lookup(keys, table_keys, table_vals, missing=np.nan):
-    """Many-to-one lookup: the table value of the row of table_keys equal to each row of keys (table keys unique)."""
+    """Many-to-one lookup: the table value of the row of table_keys equal to each row of keys (table keys must be
+    unique: a repeated key silently returns one of its rows; index_of raises instead)."""
     vk, vt = as_void(keys), as_void(table_keys)
     out = np.full(len(vk), missing, dtype=float)
     if not len(vt):

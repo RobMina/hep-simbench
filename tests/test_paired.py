@@ -476,3 +476,74 @@ def test_as_void_empty_keys():
     assert match.as_void(np.empty((0, 3), np.int64)).shape == (0,)
     assert match.as_void(np.empty(0, np.int64)).shape == (0,)
     assert match.as_void(np.arange(3)).shape == (3,)
+
+
+# ---------------------------------------------------------------- review follow-ups
+
+def test_jackknife_accepts_list_groups():
+    x = np.array([1.0, 2.0, 5.0, 9.0])
+    assert paired.jackknife(lambda m: x[m].mean(), [0, 0, 1, 1]) == paired.jackknife(lambda m: x[m].mean(), np.array([0, 0, 1, 1])) > 0
+
+
+def test_clustered_key_guards():
+    with pytest.raises(ValueError):
+        paired.clustered_counts(np.array([2 ** 62]), np.array([3]), 10)
+    with pytest.raises(ValueError):
+        paired.clustered_counts(np.array([1]), np.array([10]), 10)
+    with pytest.raises(ValueError):
+        paired.clustered_hist([0.5], np.array([0.5]), [0, 1])
+    n, w = paired.clustered_counts(np.array([1.0, 1.0, 2.0]), np.array([0, 0, 1]), 2)   # integral float ids
+    assert n.tolist() == [2, 1] and w.tolist() == [4, 1]
+    n, w = paired.clustered_counts(np.array([-1, -1]), np.array([1, 1]), 2)
+    assert w.tolist() == [0, 4]
+
+
+def test_cdf_shift_needs_both_or_no_clusters():
+    with pytest.raises(ValueError):
+        paired.cdf_shift([1.0, 2.0], [1.0, 2.0], cf=[0, 1])
+
+
+def test_cluster_index_multicolumn():
+    rng = np.random.default_rng(21)
+    run, ev = rng.integers(0, 3, 300), rng.integers(0, 40, 300)
+    a, b = _pairs(rng, 300)
+    q2 = paired.paired_ratio(a, b, clusters=np.column_stack([run, ev]))
+    q1 = paired.paired_ratio(a, b, clusters=run * 1000 + ev)
+    assert q2["units"] == q1["units"] and q2["ratio_se"] == pytest.approx(q1["ratio_se"], rel=1e-12)
+
+
+def test_ratio_band_content_tie_grouping():
+    hr = np.array([10.0, 10.0, 10.0, 10.0])
+    r = stats.ratio_band_content(hr, hr, np.arange(5.0), 0, 4, nbins=2, min_ref=20)
+    assert r["nbins_used"] == 2 and r["max_abs_dev"] == 0.0
+
+
+def test_tri_disc_unbiased_small_samples():
+    rng = np.random.default_rng(22)
+    for k, A, B in ((2, 100, 100), (5, 200, 2000)):
+        p = np.full(k, 1.0 / k)
+        d = stats.tri_disc(rng.multinomial(A, p, size=20000), rng.multinomial(B, p))
+        old_bias = (1 / A + 1 / B) / 2          # what subtracting the Poisson variance left behind
+        assert abs(d.mean()) < 0.25 * old_bias
+
+
+def test_degenerate_inputs():
+    assert nulls.gamma_fit(np.array([])) is None and nulls.gamma_fit(np.array([np.nan, 1.0])) is None
+    pytest.importorskip("scipy")
+    with pytest.raises(ValueError):
+        stats.jeffreys(5, 3)
+    a = np.random.default_rng(23).poisson(20, (5, 3)).astype(float)
+    assert paired.bootstrap_shapes(a, a, replicas=np.int64(20), seed=np.int64(1))["rate_ratio"]["value"] == 1.0
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_paired_hist_and_clustered_dtypes(dtype):
+    rng = np.random.default_rng(24)
+    a = rng.poisson(30, (8, 6)).astype(dtype)
+    b = (a + rng.integers(-2, 3, a.shape)).clip(0).astype(dtype)
+    r64 = paired.paired_hist(a.astype(float), b.astype(float))
+    r = paired.paired_hist(a, b)
+    assert r["chi2"] == r64["chi2"] and r["ndf"] == r64["ndf"]
+    x = rng.normal(0, 1, 500).astype(dtype)
+    N, V, _, _ = paired.clustered_hist(x, rng.integers(0, 50, 500), np.linspace(-3, 3, 13))
+    assert N.sum() == np.sum(np.abs(x.astype(float)) <= 3) and np.all(V >= N)

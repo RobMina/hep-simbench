@@ -19,7 +19,8 @@ the units themselves, ``n/(n-1) sum_u (x_u - mean x)^2``. With it:
 - :func:`bootstrap_shapes`: paired-shard multinomial bootstrap of a ratio and a total-variation shape distance;
 - :func:`cdf_shift`: horizontal ECDF shift at reference quantiles with a cluster-robust paired error;
 - :func:`clustered_counts`, :func:`clustered_hist`, :func:`paired_sumsq`: histograms whose entries are clustered in
-  events (one event fills a bin many times), with the exact clustered second moment ``sum_e n_eb^2``;
+  events (one event fills a bin many times), with the exact clustered second moment ``sum_e n_eb^2`` (counts, or
+  summed weights per cluster and bin);
 - :func:`shard_hist`, :func:`chi2ndf`, :func:`binomial_ratio`: small helpers shared by the comparisons.
 
 NumPy only (no device twin: these run on host-side outputs after the chain, in either float precision of the fast
@@ -472,32 +473,57 @@ def _cell_keys(clusters, idx, nbins):
     return c.astype(np.int64) * nbins + idx
 
 
-def clustered_counts(clusters, idx, nbins):
+def clustered_counts(clusters, idx, nbins, weights=None):
     """Entries per bin and the exact clustered second moment sum_c n_cb^2, from the cluster (event) id and the bin
     index of each entry (0 <= idx < nbins). Returns (n [nbins], sumw2 [nbins]); var(n_b) is estimated by sumw2_b.
-    Cluster ids are integers with |id| < 2**63 / nbins (dense indices; large hashed keys would wrap and raise)."""
+    With ``weights``, n_b is the sum of the weights and n_cb the summed weight of cluster c in bin b (e.g. copies of
+    one source event that carry rate weights). Cluster ids are integers with |id| < 2**63 / nbins (dense indices;
+    large hashed keys would wrap and raise)."""
     idx = np.asarray(idx)
     if idx.size and (idx.min() < 0 or idx.max() >= nbins):
         raise ValueError("bin indices must lie in [0, nbins)")
-    n = np.bincount(idx, minlength=nbins).astype(float)
+    if weights is None:
+        n = np.bincount(idx, minlength=nbins).astype(float)
+    else:
+        weights = np.asarray(weights, float)
+        if weights.shape != idx.shape:
+            raise ValueError("weights must have one entry per bin index")
+        n = np.bincount(idx, weights=weights, minlength=nbins)
     if not len(idx):
         return n, np.zeros(nbins)
-    u, c = np.unique(_cell_keys(clusters, idx, nbins), return_counts=True)
-    return n, np.bincount(u % nbins, weights=c.astype(float) ** 2, minlength=nbins)
+    u, c = _cell_sums(_cell_keys(clusters, idx, nbins), weights)
+    return n, np.bincount(u % nbins, weights=c ** 2, minlength=nbins)
 
 
-def clustered_hist(x, clusters, edges):
+def _cell_sums(keys, weights):
+    """Sorted unique cell keys and the count (float) or summed weight of each."""
+    if weights is None:
+        u, c = np.unique(keys, return_counts=True)
+        return u, c.astype(float)
+    u, inv = np.unique(keys, return_inverse=True)
+    return u, np.bincount(inv.reshape(-1), weights=weights, minlength=len(u))
+
+
+def clustered_hist(x, clusters, edges, weights=None):
     """Histogram of x with its per-(cluster, bin) counts: (N_b, sum_c n_cb^2, keys c * nbin + b, n_cb).
 
     Bins follow numpy.histogram (last bin closed); entries outside the edges or not finite are dropped. Cluster ids
-    as in :func:`clustered_counts`. The keys and per-cell counts feed :func:`paired_sumsq`."""
+    as in :func:`clustered_counts`. With ``weights``, N_b and n_cb are summed weights (n_cb float). The keys and
+    per-cell counts feed :func:`paired_sumsq`."""
     x = np.asarray(x, float)
     nb = len(edges) - 1
     b = np.searchsorted(edges, x, side="right") - 1
     b = np.where(x == edges[-1], nb - 1, b)
     m = (b >= 0) & (b < nb) & np.isfinite(x)
-    k, n = np.unique(_cell_keys(np.asarray(clusters)[m], b[m], nb), return_counts=True)
-    N = np.bincount(k % nb, weights=n, minlength=nb)
+    if weights is None:
+        k, n = np.unique(_cell_keys(np.asarray(clusters)[m], b[m], nb), return_counts=True)
+        N = np.bincount(k % nb, weights=n, minlength=nb)
+    else:
+        w = np.asarray(weights, float)
+        if w.shape != x.shape:
+            raise ValueError("weights must have one entry per value")
+        k, n = _cell_sums(_cell_keys(np.asarray(clusters)[m], b[m], nb), w[m])
+        N = np.bincount(b[m], weights=w[m], minlength=nb)
     V = np.bincount(k % nb, weights=n.astype(float) ** 2, minlength=nb)
     return N, V, k, n
 

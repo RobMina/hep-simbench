@@ -5,8 +5,11 @@ histograms accumulated over shards, e.g. ROOT validation files): :func:`mpv_fit_
 :func:`ratio_band_hist` (the reference's quantile range in equal-index groups), :func:`ratio_band_content` (groups
 of equal reference content). Unpaired shape tests of two count histograms: :func:`chi2_uu` (ROOT Chi2Test "UU"),
 :func:`tri_disc` (bias-corrected triangular discrimination, a size-free shape distance),
-:func:`chi2_normalized` (unit-area shapes). Fractions: :func:`jeffreys`,
-:func:`fraction`.
+:func:`chi2_normalized` (unit-area shapes), :func:`hist_summary` (chi2/ndf, binned KS distance, total and mean
+shifts, largest pull), :func:`chi2_errors` (binned rates with their own errors). Fractions: :func:`jeffreys`,
+:func:`fraction`. Residuals of paired values: :func:`residual_summary`. Ranks: :func:`ranks`, :func:`spearman`.
+Thresholds: :func:`compound_factor` (clustered-count variance factor), :func:`floor_threshold` (flag against a seed
+floor).
 """
 import warnings
 
@@ -294,3 +297,93 @@ def tri_disc(a, b):
     # unbiased multinomial variances of the unit-normalised shapes: p (1 - p) / A estimated by p^ (1 - p^) / (A - 1)
     num = (pa - qb) ** 2 - pa * (1 - pa) / np.maximum(A - 1, 1) - qb * (1 - qb) / max(B - 1, 1)
     return np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0).sum(-1)
+
+
+# ---------------------------------------------------------------- binned comparisons and small summaries
+
+def hist_summary(n1, n2, centres) -> dict:
+    """Summary of two count histograms on the same bins (n1 reference, n2 candidate), unpaired.
+
+    Status ``both_empty`` / ``one_empty`` (then only the totals and the number of bins with entries), else ``ok`` with:
+    chi2/ndf with variance n1 + n2 over the bins with entries (:func:`hepsimbench.paired.chi2ndf`), the largest
+    distance between the two binned CDFs (``ks``), the relative total difference, the mean shift (bin centres)
+    divided by the span of the centres, and the largest |pull| (n1 - n2) / sqrt(n1 + n2)."""
+    from .paired import chi2ndf
+    n1, n2, centres = np.asarray(n1, float), np.asarray(n2, float), np.asarray(centres, float)
+    m = (n1 + n2) > 0
+    t1, t2 = n1.sum(), n2.sum()
+    out = {"n_ref": float(t1), "n_cand": float(t2), "bins": int(m.sum())}
+    if t1 == 0 and t2 == 0:
+        return {**out, "status": "both_empty"}
+    if t1 == 0 or t2 == 0:
+        return {**out, "status": "one_empty"}
+    pull = (n1[m] - n2[m]) / np.sqrt((n1 + n2)[m])
+    c1, c2 = np.cumsum(n1) / t1, np.cumsum(n2) / t2
+    mu1, mu2 = (centres * n1).sum() / t1, (centres * n2).sum() / t2
+    w = centres.max() - centres.min() or 1.0
+    return {**out, "status": "ok", "chi2ndf": chi2ndf(n1, n2)[0], "ks": float(np.abs(c1 - c2).max()),
+            "total_rel": float((t2 - t1) / t1), "mean_shift_rel_width": float((mu2 - mu1) / w),
+            "max_abs_pull": float(np.abs(pull).max())}
+
+
+def chi2_errors(a, ea, b, eb, shape=False):
+    """chi2 of two binned rates with their own errors, sum (a - b)^2 / (ea^2 + eb^2) over the bins with a positive
+    variance. ``shape``: each normalised to unit sum first (errors scaled alike; the normalisation's correlation is
+    ignored) and one degree of freedom less. Returns (chi2, ndf); (nan, 0) for a shape test of an empty histogram."""
+    a, ea, b, eb = (np.asarray(v, float) for v in (a, ea, b, eb))
+    if shape:
+        sa, sb = a.sum(), b.sum()
+        if sa <= 0 or sb <= 0:
+            return float("nan"), 0
+        a, ea, b, eb = a / sa, ea / sa, b / sb, eb / sb
+    var = ea ** 2 + eb ** 2
+    use = var > 0
+    return float(((a - b)[use] ** 2 / var[use]).sum()), max(int(use.sum()) - (1 if shape else 0), 0)
+
+
+def residual_summary(a, b, rel=False, q=(1, 16, 50, 84, 99), tol=None) -> dict:
+    """Residuals d = a - b (``rel``: (a - b) / b, with b = 0 entries divided by 1): n, mean, rms (std, ddof 0), the
+    percentiles ``q`` and, with ``tol``, the fraction with |d| < tol. No NaN filtering; nan for an empty sample.
+    For a one-sample summary that drops NaNs and gives the core width see :func:`resid_stats`."""
+    a, b = np.asarray(a), np.asarray(b)
+    d = (a - b) / np.where(b != 0, b, 1) if rel else a - b
+    empty = not d.size
+    out = {"n": int(d.size), "mean": float("nan") if empty else float(np.mean(d)),
+           "rms": float("nan") if empty else float(np.std(d)),
+           "quantiles": [float("nan")] * len(q) if empty else [float(v) for v in np.percentile(d, list(q))]}
+    if tol is not None:
+        out["frac_within"] = float("nan") if empty else float(np.mean(np.abs(d) < tol))
+    return out
+
+
+def ranks(x):
+    """Ranks 0..n-1 of finite x in ascending order, ties given their average rank."""
+    x = np.asarray(x, float)
+    order = np.argsort(x, kind="mergesort")
+    r = np.empty(len(x))
+    r[order] = np.arange(len(x), dtype=float)
+    _, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
+    inv = inv.reshape(-1)
+    return (np.bincount(inv, weights=r) / cnt)[inv]
+
+
+def spearman(a, b):
+    """Spearman rank correlation (average ranks for ties); nan when either sample has a single distinct value."""
+    ra, rb = ranks(a), ranks(b)
+    if ra.std() == 0 or rb.std() == 0:
+        return float("nan")
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def compound_factor(counts, values):
+    """Variance factor of a compound-Poisson count, <m^2>/<m> = sum c m^2 / sum c m, from a multiplicity histogram
+    (``counts`` of each multiplicity ``values`` m; select m > 0 first). var(N) = factor * N when the N entries come
+    in clusters of m. Returns 0 for an empty histogram."""
+    c, m = np.asarray(counts, float), np.asarray(values, float)
+    return float((c * m ** 2).sum() / max((c * m).sum(), 1e-300))
+
+
+def floor_threshold(floor, minimum=2.0, scale=3.0):
+    """Flag threshold of a statistic against its seed floor (the same statistic for two arms that differ only by
+    their random seed): max(minimum, scale x floor), or ``minimum`` without a floor."""
+    return max(minimum, scale * floor) if floor is not None else minimum

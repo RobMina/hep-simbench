@@ -15,6 +15,8 @@ import warnings
 
 import numpy as np
 
+from .paired import chi2ndf
+
 
 def resid_stats(arr):
     """n, mean, std, median and robust core sigma (p84-p16)/2 of an array; NaNs dropped."""
@@ -308,7 +310,6 @@ def hist_summary(n1, n2, centres) -> dict:
     chi2/ndf with variance n1 + n2 over the bins with entries (:func:`hepsimbench.paired.chi2ndf`), the largest
     distance between the two binned CDFs (``ks``), the relative total difference, the mean shift (bin centres)
     divided by the span of the centres, and the largest |pull| (n1 - n2) / sqrt(n1 + n2)."""
-    from .paired import chi2ndf
     n1, n2, centres = np.asarray(n1, float), np.asarray(n2, float), np.asarray(centres, float)
     m = (n1 + n2) > 0
     t1, t2 = n1.sum(), n2.sum()
@@ -344,7 +345,9 @@ def chi2_errors(a, ea, b, eb, shape=False):
 def residual_summary(a, b, rel=False, q=(1, 16, 50, 84, 99), tol=None) -> dict:
     """Residuals d = a - b (``rel``: (a - b) / b, with b = 0 entries divided by 1): n, mean, rms (std, ddof 0), the
     percentiles ``q`` and, with ``tol``, the fraction with |d| < tol. No NaN filtering; nan for an empty sample.
-    For a one-sample summary that drops NaNs and gives the core width see :func:`resid_stats`."""
+    The inputs keep their dtype (a float32 pair is summarised in float32, as its own arithmetic would be); pass
+    floats, since unsigned integers would wrap in a - b. For a one-sample summary that drops NaNs and gives the core
+    width see :func:`resid_stats`."""
     a, b = np.asarray(a), np.asarray(b)
     d = (a - b) / np.where(b != 0, b, 1) if rel else a - b
     empty = not d.size
@@ -368,7 +371,11 @@ def ranks(x):
 
 
 def spearman(a, b):
-    """Spearman rank correlation (average ranks for ties); nan when either sample has a single distinct value."""
+    """Spearman rank correlation (average ranks for ties); nan when either sample is empty, holds a NaN or has a
+    single distinct value."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if not len(a) or np.isnan(a).any() or np.isnan(b).any():
+        return float("nan")
     ra, rb = ranks(a), ranks(b)
     if ra.std() == 0 or rb.std() == 0:
         return float("nan")

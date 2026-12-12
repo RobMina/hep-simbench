@@ -96,6 +96,10 @@ def test_residual_summary(dtype):
     e = stats.residual_summary([], [], tol=1)
     assert e["n"] == 0 and np.isnan(e["mean"]) and np.isnan(e["frac_within"]) and len(e["quantiles"]) == 5
     assert "frac_within" not in stats.residual_summary(a, b)
+    assert isinstance(r["mean"], float) and stats.residual_summary(a, b)["n"] == 4
+    x32 = np.random.default_rng(2).normal(size=(2, 101)).astype(np.float32)   # inputs keep their dtype
+    r32 = stats.residual_summary(x32[0], x32[1])
+    assert r32["mean"] == float(np.mean(x32[0] - x32[1])) and r32["rms"] == float(np.std(x32[0] - x32[1]))
 
 
 # ---------------------------------------------------------------- ranks and thresholds
@@ -107,6 +111,7 @@ def test_spearman_and_ties(dtype):
     assert stats.spearman(np.array([1, 2, 3, 4], dtype), [4, 3, 2, 1]) == pytest.approx(-1.0)
     assert stats.spearman([1, 2, 2, 3], [1, 2, 2, 3]) == pytest.approx(1.0)
     assert np.isnan(stats.spearman([1, 1, 1], [1, 2, 3]))
+    assert np.isnan(stats.spearman([], [])) and np.isnan(stats.spearman([1, np.nan, 3], [1, 2, 3]))
     rng = np.random.default_rng(9)
     x, y = rng.integers(0, 6, 50).astype(dtype), rng.normal(size=50)
     loop = np.empty(50)                                 # the textbook per-value average

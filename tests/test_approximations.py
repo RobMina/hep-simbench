@@ -71,6 +71,26 @@ def test_named_presets_of_a_workflow():
         A.Workflow("W", "", base.approximations, presets={"p": {"nope": "on"}})
     with pytest.raises(ValueError, match="not one of"):
         A.Workflow("W", "", base.approximations, presets={"p": {"extra": "maybe"}})
+    with pytest.raises(ValueError, match="no switch yet"):
+        A.Workflow("W", "", base.approximations, fixed=base.fixed, presets={"p": {"no_switch": "off"}})
+    with pytest.raises(ValueError, match="must be a name"):
+        w.select(["device"])
+    with pytest.raises(TypeError):
+        w.presets["device"]["extra"] = "on"          # frozen after validation
+
+
+def test_named_preset_from_config_table_and_record(tmp_path, capsys):
+    base = _workflow()
+    w = A.Workflow("WX", "test workflow", base.approximations, aliases=("WY",), presets={"device": {"extra": "off"}})
+    args = _parser().parse_args(["--approximations", '{"preset": "device"}'])
+    assert A.from_args(args, w).levels == {"model": "fast", "extra": "off"}
+    args = _parser().parse_args(["--approximations", '{"WY": {"preset": "device", "model": "port"}}'])
+    assert A.from_args(args, w).levels == {"model": "port", "extra": "off"}
+    t = A.table_markdown([w])
+    assert "| WX | preset `device` | extra=off (others at their default) |" in t
+    assert "preset" not in A.table_markdown([base])
+
+
 
 
 def test_replaces_needs_the_given_value():
@@ -205,6 +225,17 @@ def test_bench_records_the_default_levels_and_passes_nothing(fake_package, tmp_p
     r = json.loads(out.read_text())
     assert r["kwargs"] == {} and r["approximations"]["levels"] == {"model": "fast"}
     assert fake_package["approxfake.flow"].CALLS == [False, False]
+
+
+def test_unknown_preset_ends_the_timer_and_the_record_command_cleanly(fake_package, capsys):
+    """An unknown --approx-preset ends the timer with exit code 2 and the list of presets; the module's --record
+    command gives an argparse error instead of a traceback."""
+    assert bench.main(["approxfake.flow:run", "--events", "3", "--passes", "2", "--approx-preset", "nope"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown preset 'nope'" in err and "fidelity" in err
+    with pytest.raises(SystemExit) as e:
+        A.main(["approxfake", "--record", "WX", "--approx-preset", "nope"])
+    assert e.value.code == 2 and "unknown preset" in capsys.readouterr().err
 
 
 def test_bench_level_reaches_the_entry_point(fake_package, tmp_path):

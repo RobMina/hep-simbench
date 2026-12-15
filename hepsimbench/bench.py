@@ -3,7 +3,7 @@
     python3 -m hepsimbench.bench MODULE:FUNC --events N [--prepare MODULE:FUNC] [--kwargs JSON] [--dtype float32]
                                  [--workflow W2] [--boundary "stops -> reco CE track"] [--output-included]
                                  [--fresh-inputs [--seed S]] [--passes 3] [--out bench.json]
-                                 [--approx-preset default|fast|fidelity] [--approx NAME=LEVEL ...]
+                                 [--approx-preset default|fast|fidelity|NAME] [--approx NAME=LEVEL ...]
                                  [--approximations FILE]
 
 By default every pass calls the entry point on the same input (``FUNC(n_events, **kwargs)``, or

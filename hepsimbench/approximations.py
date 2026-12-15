@@ -33,6 +33,7 @@ import importlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Tuple
 
 SCHEMA = 1
@@ -124,6 +125,9 @@ class Workflow:
                 a = self.get(name)
                 if level not in a.levels:
                     raise ValueError(f"{self.name}: preset {preset!r} sets {name} to {level!r}, not one of {a.levels}")
+        # frozen after validation, so a later change cannot bypass the checks
+        object.__setattr__(self, "presets", MappingProxyType({k: MappingProxyType(dict(v))
+                                                              for k, v in self.presets.items()}))
 
     def preset_names(self):
         """The built-in presets, then this workflow's named ones."""
@@ -140,6 +144,8 @@ class Workflow:
 
     def select(self, preset="default", overrides=None):
         """The levels of ``preset`` with ``overrides`` ({name: level}) on top, as a :class:`Selection`."""
+        if not isinstance(preset, str):
+            raise ValueError(f"preset must be a name, not {preset!r}; choose from {self.preset_names()}")
         if preset in self.presets:
             levels = {a.name: self.presets[preset].get(a.name, a.default) for a in self.approximations}
         elif preset in PRESETS:
@@ -403,6 +409,10 @@ def table_markdown(workflows):
                         f"| {a.fidelity or 'no path yet'} | {a.alternative}: {a.stock} | {a.switch} |")
         for name, stock in w.fixed.items():
             rows.append(f"| {w.name} | `{name}` (no switch) | always on | - | no level | {stock} | - |")
+        for name, levels in w.presets.items():
+            sets = ", ".join(f"{k}={v}" for k, v in levels.items()) or "every approximation at its default"
+            rows.append(f"| {w.name} | preset `{name}` | {sets} (others at their default) | - | - | - | "
+                        f"--approx-preset {name} |")
     return "\n".join(rows) + "\n"
 
 
@@ -416,7 +426,11 @@ def main(argv=None):
     add_arguments(p)
     a = p.parse_args(argv)
     if a.record:
-        print(json.dumps(from_args(a, load(a.packages[0], a.record)).record(), indent=1))
+        try:
+            sel = from_args(a, load(a.packages[0], a.record))
+        except ValueError as e:
+            p.error(str(e))
+        print(json.dumps(sel.record(), indent=1))
         return 0
     workflows = []
     for package in a.packages:

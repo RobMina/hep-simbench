@@ -101,7 +101,9 @@ python -m hepsimbench.codabench build                 # synthetic example; --ref
 
 ## Tests
 
-`python -m pytest` (synthetic data only). CI runs Python 3.10-3.14 and a Codabench dry run.
+`python -m pytest` (synthetic data only). CI runs Python 3.10-3.14 and a Codabench dry run. JAX is optional (extra `jax`,
+for device synchronisation in `bench`): 0.6.2 or later, and CI also runs the tests at that floor (jax 0.6.2, NumPy
+2.2.6, SciPy 1.15.3 on Python 3.10, `ci/requirements-floor.txt`).
 
 ## Citing
 

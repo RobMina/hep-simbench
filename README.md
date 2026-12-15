@@ -83,7 +83,8 @@ launch flags that must be set before a backend exists) and report fields.
 
 A package declares `mypkg/approximations.py` with one `Workflow` of `Approximation`s (levels, the default level that
 is today's behaviour, what each other level sets). Runs select levels with `--approx-preset fast|fidelity|default`
-and `--approx NAME=LEVEL`; the timer records the selection; `python -m hepsimbench.approximations mypkg` prints the
+(or a named preset the workflow declares in `Workflow(presets={name: {approximation: level}})`, every other
+approximation at its default) and `--approx NAME=LEVEL`; the timer records the selection; `python -m hepsimbench.approximations mypkg` prints the
 documentation table.
 
 ## Codabench

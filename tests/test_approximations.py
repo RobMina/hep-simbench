@@ -50,6 +50,29 @@ def test_overrides_after_preset_and_refusals():
         w.select("fastest")
 
 
+def test_named_presets_of_a_workflow():
+    """A workflow's named preset sets the levels it names; the others stay at their defaults. A named preset cannot
+    take a built-in preset's name, an unknown approximation or an unknown level."""
+    base = _workflow()
+    w = A.Workflow("WX", "test workflow", base.approximations, fixed=base.fixed, presets={"device": {"extra": "off"}})
+    assert w.preset_names() == ("default", "fast", "fidelity", "device")
+    sel = w.select("device")
+    assert sel.levels == {"model": "fast", "extra": "off"} and sel.arguments() == {"extra": None}
+    assert sel.record()["preset"] == "device"
+    assert w.select("device", {"model": "port"}).arguments() == {"exact": True, "extra": None}
+    assert w.select("fast").levels == base.select("fast").levels
+    with pytest.raises(ValueError, match="device"):
+        base.select("device")
+    args = _parser().parse_args(["--approx-preset", "device"])
+    assert A.from_args(args, w).levels == {"model": "fast", "extra": "off"}
+    with pytest.raises(ValueError, match="built-in"):
+        A.Workflow("W", "", base.approximations, presets={"fast": {}})
+    with pytest.raises(ValueError, match="unknown approximation"):
+        A.Workflow("W", "", base.approximations, presets={"p": {"nope": "on"}})
+    with pytest.raises(ValueError, match="not one of"):
+        A.Workflow("W", "", base.approximations, presets={"p": {"extra": "maybe"}})
+
+
 def test_replaces_needs_the_given_value():
     w = A.Workflow("WR", "", (A.Approximation("draw", "", levels=("a", "b"), default="a", sets={"b": {"k": "B"}},
                                               replaces={"k": ("A",)}),))

@@ -9,9 +9,9 @@ from hepsimbench import score as S
 from hepsimbench import synthetic
 
 
-def row(hist, chi2ndf, p, threshold=2.0, kind="same_events"):
+def row(hist, chi2ndf, p, floor=None, kind="same_events"):
     return {"hist": hist, "chi2": None if chi2ndf is None else chi2ndf * 10, "ndf": 10, "chi2ndf": chi2ndf, "p": p,
-            "kind": kind, "floor": None, "threshold": threshold, "flag": False}
+            "kind": kind, "floor": floor, "threshold": 2.0 if floor is None else max(2.0, 3 * floor), "flag": False}
 
 
 def result(arms, validity=1.0):
@@ -45,10 +45,13 @@ def test_labels():
 
 
 def test_arm_status():
-    r = CMP.compare(PARENT, CAND)
-    assert r["arms"]["W"]["float64"] == {"status": "only_in_parent"}
-    assert r["arms"]["Wp"]["float32"] == {"status": "only_in_parent"}
-    assert r["arms"]["Wc"]["float64"] == {"status": "only_in_candidate"}
+    cand = dict(CAND, missing={"W": {"float64": "W: no float64 arm"}})
+    r = CMP.compare(PARENT, cand)
+    assert r["arms"]["W"]["float64"] == {"status": "only_in_parent", "missing_reason": "W: no float64 arm"}
+    assert r["arms"]["Wp"]["float32"] == {"status": "only_in_parent", "missing_reason": None}
+    assert r["arms"]["Wc"]["float64"] == {"status": "only_in_candidate", "missing_reason": None}
+    assert {(x["workflow"], x["dtype"]) for x in r["lost_arms"]} == {("W", "float64"), ("Wp", "float32")}
+    assert [(x["workflow"], x["dtype"]) for x in r["gained_arms"]] == [("Wc", "float64")]
 
 
 def test_configurable_rule():
@@ -65,10 +68,14 @@ def test_configurable_rule():
 
 
 def test_floor_threshold():
-    par = result({"W": {"float32": [row("a", 1.0, 0.4, threshold=4.0)]}})
-    cand = result({"W": {"float32": [row("a", 3.0, 1e-4, threshold=4.0)]}})
+    par = result({"W": {"float32": [row("a", 1.0, 0.4, floor=4.0 / 3)]}})
+    cand = result({"W": {"float32": [row("a", 3.0, 1e-4, floor=4.0 / 3)]}})
     assert CMP.compare(par, cand)["regressions"]
     assert not CMP.compare(par, cand, use_floor=True)["regressions"]
+    # without a floor, use_floor keeps a threshold below the scorer's 2
+    par = result({"W": {"float32": [row("a", 1.0, 0.4)]}})
+    cand = result({"W": {"float32": [row("a", 1.8, 1e-5)]}})
+    assert CMP.compare(par, cand, chi2ndf=1.5, use_floor=True)["regressions"]
 
 
 def test_infinite_chi2ndf_is_flagged_and_json_safe():
@@ -119,3 +126,12 @@ def test_cli(scored, tmp_path, capsys):
     assert CMP.main([str(scored["good"]), str(scored["shifted"]), "--fail-on-regression"]) == 1
     assert CMP.main([str(scored["good"]), str(scored["good"]), "--fail-on-regression"]) == 0
     assert CMP.main([str(tmp_path / "missing.json"), str(scored["good"])]) == 2
+    # an arm the candidate lost fails the gate with no histogram regression
+    good = json.loads(scored["good"].read_text())
+    w = sorted(good["workflows"])[0]
+    lost = dict(good, workflows={**good["workflows"], w: {"float32": good["workflows"][w]["float32"]}},
+                missing={w: {"float64": "crashed"}})
+    p = tmp_path / "lost.json"
+    p.write_text(json.dumps(lost))
+    assert CMP.main([str(scored["good"]), str(p), "--fail-on-regression"]) == 1
+    assert "only_in_parent (crashed)" in capsys.readouterr().out

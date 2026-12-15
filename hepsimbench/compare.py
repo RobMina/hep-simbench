@@ -7,12 +7,18 @@ dtype, applies one flag rule to both and labels each histogram:
 - ``regression``: unflagged in the parent, flagged in the candidate;
 - ``recovered``: flagged in the parent, unflagged in the candidate;
 - ``flagged``: flagged in both; ``ok``: flagged in neither;
-- ``only_in_parent`` / ``only_in_candidate``: the histogram is scored on one side only.
+- ``only_in_parent`` / ``only_in_candidate``: the histogram is scored on one side only (two results of one
+  reference have the same histograms, so this points at different references or a changed reference).
 
 The rule (default: chi2/ndf > 2 and p < 1e-3) is applied to the statistics each score result holds, so it can be
 changed after scoring. With ``use_floor`` the chi2/ndf threshold is raised to each row's own reseeded-stock threshold
-(the scorer's rule, max(2, 3 x floor)). A histogram with no statistic (empty in both arms) is never flagged. An arm
-(workflow, dtype) scored on one side only is listed with its status and no histogram labels.
+to 3 x each row's reseeded-stock floor where the row has one (the floor part of the scorer's max(2, 3 x floor)). A
+histogram with no statistic (empty in both arms) is never flagged.
+
+An arm (workflow, dtype) scored on one side only has no histogram labels: an arm the parent scored and the candidate
+did not (absent, or listed under the score result's "missing" with its reason) is a *lost arm* and counts against
+the candidate like a regression; one only the candidate scored is a gained arm. Yields and validity are reported
+side by side but carry no label: compare validity_score (or the per-arm validity) to gate on them.
 
     python -m hepsimbench.compare PARENT_SCORES.json CANDIDATE_SCORES.json [--out cmp.json] [--chi2ndf 2] [--p 1e-3]
         [--use-floor] [--fail-on-regression]
@@ -48,8 +54,8 @@ def is_flagged(row: dict, chi2ndf: float = CHI2NDF, p: float = P_MAX, use_floor:
     if c is None or pv is None or (isinstance(c, float) and math.isnan(c)):
         return False
     thr = chi2ndf
-    if use_floor and row.get("threshold") is not None:
-        thr = max(thr, float(row["threshold"]))
+    if use_floor and row.get("floor") is not None:
+        thr = max(thr, 3.0 * float(row["floor"]))
     return bool(float(c) > thr and float(pv) < p)
 
 
@@ -101,10 +107,12 @@ def compare(parent, candidate, *, chi2ndf: float = CHI2NDF, p: float = P_MAX, us
     """Per workflow and dtype, per histogram: both chi2/ndf and p, the flags under one rule and the label.
 
     parent, candidate: score results (dicts, or paths of score JSON files) against the same reference. Returns
-    {"rule", "arms": {workflow: {dtype: arm}}, "counts", "regressions", "recovered"}; an arm holds "status"
-    ("compared", "only_in_parent" or "only_in_candidate"), per-side n_hists / n_flagged / validity, its label
-    counts and "hists" rows {hist, parent, candidate, delta_chi2ndf, label}. regressions and recovered list
-    {workflow, dtype, hist} with both chi2/ndf.
+    {"rule", "arms": {workflow: {dtype: arm}}, "counts", "regressions", "recovered", "lost_arms", "gained_arms",
+    "validity_score"}; a compared arm holds per-side n_hists / n_flagged / validity, its label counts and "hists"
+    rows {hist, parent, candidate, delta_chi2ndf, label}; an arm on one side only holds its status
+    ("only_in_parent" or "only_in_candidate") and the other side's "missing" reason, if any. regressions and
+    recovered list {workflow, dtype, hist} with both chi2/ndf; lost_arms and gained_arms list {workflow, dtype,
+    reason}.
     """
     if not (chi2ndf >= 0 and math.isfinite(chi2ndf)):
         raise ValueError("chi2ndf threshold must be finite and >= 0")
@@ -114,16 +122,17 @@ def compare(parent, candidate, *, chi2ndf: float = CHI2NDF, p: float = P_MAX, us
     rule = {"chi2ndf": float(chi2ndf), "p": float(p), "use_floor": bool(use_floor)}
     arms: dict = {}
     counts = {k: 0 for k in LABELS}
-    lists: dict = {"regression": [], "recovered": []}
+    lists: dict = {"regression": [], "recovered": [], "lost": [], "gained": []}
+    mp, mc = P.get("missing") or {}, C.get("missing") or {}
     for w in sorted(set(P["workflows"]) | set(C["workflows"])):
         wp, wc = P["workflows"].get(w) or {}, C["workflows"].get(w) or {}
         arms[w] = {}
         for dt in sorted(set(wp) | set(wc)):
-            if dt not in wc:
-                arms[w][dt] = {"status": "only_in_parent"}
-                continue
-            if dt not in wp:
-                arms[w][dt] = {"status": "only_in_candidate"}
+            if dt not in wc or dt not in wp:
+                lost = dt not in wc
+                why = (mc if lost else mp).get(w, {}).get(dt)
+                arms[w][dt] = {"status": "only_in_parent" if lost else "only_in_candidate", "missing_reason": why}
+                lists["lost" if lost else "gained"].append({"workflow": w, "dtype": dt, "reason": why})
                 continue
             a = arms[w][dt] = _arm(wp[dt], wc[dt], rule)
             for k, n in a["counts"].items():
@@ -135,7 +144,7 @@ def compare(parent, candidate, *, chi2ndf: float = CHI2NDF, p: float = P_MAX, us
                                               "candidate_chi2ndf": r["candidate"]["chi2ndf"],
                                               "candidate_kind": r["candidate"]["kind"]})
     return {"rule": rule, "arms": arms, "counts": counts, "regressions": lists["regression"],
-            "recovered": lists["recovered"],
+            "recovered": lists["recovered"], "lost_arms": lists["lost"], "gained_arms": lists["gained"],
             "validity_score": {"parent": _num(P.get("validity_score")), "candidate": _num(C.get("validity_score"))}}
 
 
@@ -150,12 +159,13 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, help="write the comparison JSON here")
     ap.add_argument("--chi2ndf", type=float, default=CHI2NDF, help="flag when chi2/ndf is above this (default 2)")
     ap.add_argument("--p", type=float, default=P_MAX, help="and p is below this (default 1e-3)")
-    ap.add_argument("--use-floor", action="store_true", help="raise the threshold to each row's floor threshold")
-    ap.add_argument("--fail-on-regression", action="store_true", help="exit 1 when any histogram regressed")
+    ap.add_argument("--use-floor", action="store_true", help="raise the threshold to 3 x each row's floor")
+    ap.add_argument("--fail-on-regression", action="store_true",
+                    help="exit 1 when any histogram regressed or an arm the parent scored is missing")
     a = ap.parse_args(argv)
     try:
         r = compare(a.parent, a.candidate, chi2ndf=a.chi2ndf, p=a.p, use_floor=a.use_floor)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     if a.out:
@@ -163,7 +173,8 @@ def main(argv=None) -> int:
     for w, by in r["arms"].items():
         for dt, arm in by.items():
             if arm["status"] != "compared":
-                print(f"{w}/{dt}: {arm['status']}")
+                why = f" ({arm['missing_reason']})" if arm.get("missing_reason") else ""
+                print(f"{w}/{dt}: {arm['status']}{why}")
                 continue
             c = {k: v for k, v in arm["counts"].items() if v}
             print(f"{w}/{dt}: flagged {arm['parent']['n_flagged']} -> {arm['candidate']['n_flagged']}  {c}")
@@ -171,7 +182,7 @@ def main(argv=None) -> int:
                 if h["label"] in ("regression", "recovered"):
                     print(f"  {h['label']:>10}  {h['hist']}  chi2/ndf {_fmt(h['parent']['chi2ndf'])} -> "
                           f"{_fmt(h['candidate']['chi2ndf'])}")
-    return 1 if a.fail_on_regression and r["regressions"] else 0
+    return 1 if a.fail_on_regression and (r["regressions"] or r["lost_arms"]) else 0
 
 
 if __name__ == "__main__":

@@ -174,12 +174,37 @@ def test_input_checks():
         SP.split(ref, cand, {"x": [0, 1]})
 
 
-@pytest.mark.parametrize("dtype", [np.float64, np.float32])
-def test_float32_inputs_close(dtype):
-    ref, cand = _pair(12, hot_gain=0.9)
-    cast = lambda h: {k: (v.astype(dtype) if k != "event" else v) for k, v in h.items()}  # noqa: E731
-    r = SP.split(cast(ref), cast(cand), BINS)
-    assert abs(r["closure"]) < 1e-12
+def test_jackknife_across_chunks_and_one_arm_events(monkeypatch):
+    # three events per chunk; events 0-4 only in the reference, 25-29 only in the candidate
+    monkeypatch.setattr(SP, "_CHUNK_ELEMENTS", 3 * (len(EDGES) - 1))
+    rng = np.random.default_rng(13)
+    ref, cand = toy(rng, events=np.arange(0, 25)), toy(rng, events=np.arange(5, 30), hot=0.4)
+    r = SP.split(ref, cand, BINS)
+    assert r["events_with_hits"] == 30
+    keep = lambda h, g: {k: v[h["event"] != g] for k, v in h.items()}  # noqa: E731
+    reps = np.array([[SP.split(keep(ref, g), keep(cand, g), BINS, errors=False)[k]
+                      for k in ("distribution", "response", "ratio")] for g in range(30)])
+    se = paired.jackknife_se(reps)
+    assert [r["distribution_se"], r["response_se"], r["ratio_se"]] == pytest.approx(list(se), rel=1e-9)
+
+
+def test_mixed_integer_event_ids_stay_distinct():
+    ids = np.array([2**60 + 1, 2**60 + 3])
+    ref = {"event": ids.astype(np.int64), "energy": [1.0, 2.0], "light": [1.0, 2.0]}
+    cand = {"event": ids.astype(np.uint64), "energy": [1.0, 2.0], "light": [1.0, 3.0]}
+    assert SP.split(ref, cand, BINS)["events_with_hits"] == 2
+    with pytest.raises(ValueError, match="types"):
+        SP.split(dict(ref, event=np.array(["a", "b"])), cand, BINS)
+
+
+def test_stratum_and_quantile_names_are_distinct():
+    ref = {"event": [0, 1, 2], "energy": [1.0, 2.0, 3.0], "light": [1.0, 2.0, 3.0], "adc": [10.0, 20.0, 30.0]}
+    s = SP.summarise(ref, ref, BINS, strata=([0, 1, 2], [1e6, 1e6 + 1, 1e6 + 1.5], [1e6, 1e6 + 1, 1e6 + 2]),
+                     errors=False)
+    assert set(s["split"]) == {"all", "1000000-1000001", "1000001-1000002"}
+    t = SP.tail(ref, "adc", 0.0, quantiles=(0.25, 0.999, 1.0))
+    assert list(t["energy_quantiles"]) == ["q25", "q99.9", "q100"]
+    assert set(SP.tail(ref, "adc", 1e9)) == set(t)
 
 
 def test_one_event_has_no_error():

@@ -50,6 +50,29 @@ def _f(v):
     return v if np.isfinite(v) else None
 
 
+def _name(x) -> str:
+    """Shortest round-trip text of a number (1000.0 -> "1000", 0.25 -> "0.25", inf -> "inf"): distinct for distinct
+    values, so stratum and quantile names never collide."""
+    t = repr(float(x))
+    return t[:-2] if t.endswith(".0") else t
+
+
+def _events(*ids):
+    """Event-id arrays in one dtype. Mixed integer dtypes (int64 and uint64) are cast to one integer type when the
+    values allow it; NumPy's own promotion of int64 with uint64 is float64, which merges ids above 2**53."""
+    ids = [np.asarray(x) for x in ids]
+    if all(x.dtype == ids[0].dtype for x in ids):
+        return ids
+    if all(x.dtype.kind in "iu" for x in ids):
+        big = [x for x in ids if x.size]
+        lo = min((int(x.min()) for x in big), default=0)
+        hi = max((int(x.max()) for x in big), default=0)
+        for t in (np.int64, np.uint64):
+            if np.iinfo(t).min <= lo and hi <= np.iinfo(t).max:
+                return [x.astype(t) for x in ids]
+    raise ValueError(f"event ids of different types cannot be matched: {sorted({str(x.dtype) for x in ids})}")
+
+
 def _hits(h, keys=()) -> dict:
     """The hits as float/label arrays of equal length; refuses a missing key, bad shapes and unphysical values."""
     need = tuple(CORE) + tuple(k for k in keys if k not in CORE)
@@ -169,11 +192,14 @@ def split(ref, cand, bins, errors: bool = True) -> dict:
     (R_cand / R_ref), difference (R_cand - R_ref), distribution and response (fractions of R_ref, summing to
     ratio - 1), closure ((R_cand - R_ref - distribution term - response term) / R_ref, zero up to rounding), each
     arm's energy share in cells the other arm leaves empty, and with errors=True the delete-one-event jackknife errors
-    (``*_se``; None with fewer than two events or where a leave-one-out arm has no energy) and the paired total light
-    and energy ratios (cand/ref over events, paired_ratio with event clusters).
+    (``*_se``) and the paired total light
+    and energy ratios (cand/ref over events, paired_ratio with event clusters). The jackknife errors are None
+    with fewer than two events, and where a leave-one-out replica is undefined: an arm left without energy, or a
+    reference left without light (R_ref = 0). Event ids of the two arms are matched by value.
     """
     keys = tuple(bins)
     hs, hd = _hits(ref, keys), _hits(cand, keys)
+    hs["event"], hd["event"] = _events(hs["event"], hd["event"])
     if hs["energy"].sum() <= 0 or hd["energy"].sum() <= 0:
         raise ValueError("both arms need energy")
     cs, ncells = cell_index(hs, bins)
@@ -244,14 +270,15 @@ def tail(hits, key, threshold, n_events=None, quantiles=QUANTILES) -> dict:
     if n <= 0:
         raise ValueError("n_events must be positive")
     sel = h[key] >= threshold
+    names = [f"q{_name(round(100 * p, 6))}" for p in quantiles]
     if not sel.any():
-        return {"hits_per_event": 0.0}
+        return {"hits_per_event": 0.0, "mean_light": None, "mean_energy": None, "light_per_energy": None,
+                "energy_quantiles": {k: None for k in names}, "lowest_energy": None}
     e, li = h["energy"][sel], h["light"][sel]
     q = np.quantile(e, quantiles)
     return {"hits_per_event": float(sel.sum() / n), "mean_light": float(li.mean()), "mean_energy": float(e.mean()),
             "light_per_energy": _f(li.sum() / e.sum()) if e.sum() > 0 else None,
-            "energy_quantiles": {f"q{round(100 * p):g}": float(x) for p, x in zip(quantiles, q)},
-            "lowest_energy": float(e.min())}
+            "energy_quantiles": {k: float(x) for k, x in zip(names, q)}, "lowest_energy": float(e.min())}
 
 
 def _subset(h, keep) -> dict:
@@ -269,10 +296,12 @@ def summarise(ref, cand, bins, *, strata=None, per_bin=None, tail_cut=None, n_ev
     """
     keys = tuple(bins) + ((per_bin[0],) if per_bin else ()) + ((tail_cut[0],) if tail_cut else ())
     hs, hd = _hits(ref, keys), _hits(cand, keys)
+    hs["event"], hd["event"] = _events(hs["event"], hd["event"])
     res = {"all": split(hs, hd, bins, errors)}
     if strata is not None:
         ids, vals, edges = strata
         ids, vals = np.asarray(ids), np.asarray(vals, float)
+        ids, hs["event"], hd["event"] = _events(ids, hs["event"], hd["event"])
         if ids.shape != vals.shape or ids.ndim != 1:
             raise ValueError("strata: event ids and values must be 1-D of one length")
         if len(np.unique(ids)) != ids.size:
@@ -292,7 +321,7 @@ def summarise(ref, cand, bins, *, strata=None, per_bin=None, tail_cut=None, n_ev
             if ev.size == 0:
                 continue
             ks, kd = np.isin(hs["event"], ev), np.isin(hd["event"], ev)
-            name = f"{e[k]:g}-{e[k + 1]:g}"
+            name = f"{_name(e[k])}-{_name(e[k + 1])}"
             if not (hs["energy"][ks].sum() > 0 and hd["energy"][kd].sum() > 0):
                 res[name] = {"events": int(ev.size), "status": "no_energy_in_an_arm"}
                 continue

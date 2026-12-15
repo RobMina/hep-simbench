@@ -86,8 +86,8 @@ at once (closed form, `paired.jackknife_se`), and the total light and energy rat
 ```python
 from hepsimbench import split
 
-ref  = {"event": ev_r, "energy": e_r, "light": l_r, "distance": d_r}    # one entry per hit
-cand = {"event": ev_c, "energy": e_c, "light": l_c, "distance": d_c}    # the same events
+ref  = {"event": ev_r, "energy": e_r, "light": l_r, "distance": d_r, "adc": a_r}   # one entry per hit
+cand = {"event": ev_c, "energy": e_c, "light": l_c, "distance": d_c, "adc": a_c}   # the same events
 bins = {"energy": [0, 1, 2, 5, 10, 20, 50, 100, float("inf")], "distance": range(0, 401, 40)}
 r = split.split(ref, cand, bins)          # ratio, distribution, response (fractions of R_ref), closure, *_se
 s = split.summarise(ref, cand, bins, strata=(event_ids, true_energy, [0, 1000, 2000, 5000]),
@@ -104,9 +104,11 @@ python -m hepsimbench.compare parent.json candidate.json --out cmp.json [--chi2n
 ```
 
 Per workflow and dtype, every histogram gets both chi2/ndf and p, a flag under one rule (default chi2/ndf > 2 and
-p < 1e-3; `--use-floor` raises the threshold to each row's reseeded-stock threshold) and a label: `regression`
+p < 1e-3; `--use-floor` raises the threshold to 3 x each row's reseeded-stock floor) and a label: `regression`
 (unflagged in the parent, flagged in the candidate), `recovered` (the reverse), `flagged`, `ok`, or
-`only_in_parent` / `only_in_candidate`. `hepsimbench.compare.compare(parent, candidate)` returns the same JSON-able
+`only_in_parent` / `only_in_candidate`. An arm the parent scored and the candidate did not (with `score
+--allow-missing`, its reason) is a lost arm and fails `--fail-on-regression` too. Yields and validity are shown side
+by side but not labelled: gate on `validity_score` for those. `hepsimbench.compare.compare(parent, candidate)` returns the same JSON-able
 dict from score results or their files.
 
 ## Timing

@@ -14,6 +14,10 @@ Presets:
   fidelity   every approximation at the level closest to stock that the code has; an approximation with no such
              path yet stays at its default and is listed as ``no_fidelity_path`` in the record
 
+A workflow may also declare named presets of its own (``Workflow.presets``: {name: {approximation: level}}), e.g. a
+route that picks the levels measured for one kind of device; every approximation it does not name stays at its
+default level. They are selected like the three above (``--approx-preset NAME``, ``preset: NAME``).
+
 The default level never sets anything, so a run with no options, or with ``preset: default``, passes exactly the
 arguments it passed before this scheme existed. A level an approximation does not have (for example "off" where
 there is no off path yet) is refused with the stock alternative in the message; nothing is invented.
@@ -29,6 +33,7 @@ import importlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Tuple
 
 SCHEMA = 1
@@ -103,6 +108,9 @@ class Workflow:
     # and the record so a reader sees them, never selectable
     fixed: Mapping[str, str] = field(default_factory=dict)
     aliases: Tuple[str, ...] = ()    # other workflow names the declaration serves (e.g. two workflows on one chain)
+    # named presets of this workflow: {preset: {approximation: level}}; the approximations a preset does not name
+    # stay at their default level
+    presets: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         names = [a.name for a in self.approximations]
@@ -110,6 +118,20 @@ class Workflow:
             raise ValueError(f"{self.name}: duplicate approximation names")
         if set(names) & set(self.fixed):
             raise ValueError(f"{self.name}: a fixed approximation has the name of a switchable one")
+        for preset, levels in self.presets.items():
+            if preset in PRESETS:
+                raise ValueError(f"{self.name}: named preset {preset!r} has the name of a built-in preset")
+            for name, level in levels.items():
+                a = self.get(name)
+                if level not in a.levels:
+                    raise ValueError(f"{self.name}: preset {preset!r} sets {name} to {level!r}, not one of {a.levels}")
+        # frozen after validation, so a later change cannot bypass the checks
+        object.__setattr__(self, "presets", MappingProxyType({k: MappingProxyType(dict(v))
+                                                              for k, v in self.presets.items()}))
+
+    def preset_names(self):
+        """The built-in presets, then this workflow's named ones."""
+        return PRESETS + tuple(self.presets)
 
     def get(self, name):
         for a in self.approximations:
@@ -122,9 +144,14 @@ class Workflow:
 
     def select(self, preset="default", overrides=None):
         """The levels of ``preset`` with ``overrides`` ({name: level}) on top, as a :class:`Selection`."""
-        if preset not in PRESETS:
-            raise ValueError(f"unknown preset {preset!r}; choose from {PRESETS}")
-        levels = {a.name: a.level_for(preset) for a in self.approximations}
+        if not isinstance(preset, str):
+            raise ValueError(f"preset must be a name, not {preset!r}; choose from {self.preset_names()}")
+        if preset in self.presets:
+            levels = {a.name: self.presets[preset].get(a.name, a.default) for a in self.approximations}
+        elif preset in PRESETS:
+            levels = {a.name: a.level_for(preset) for a in self.approximations}
+        else:
+            raise ValueError(f"unknown preset {preset!r}; choose from {self.preset_names()}")
         for name, level in (overrides or {}).items():
             a = self.get(name)
             level = _level_name(level)
@@ -301,8 +328,9 @@ def parse_pairs(pairs):
 def add_arguments(parser):
     """The three approximation options of a chain command or the bench."""
     g = parser.add_argument_group("approximations")
-    g.add_argument("--approx-preset", choices=PRESETS, default=None,
-                   help="default (as without these options), fast, or fidelity (closest to stock the code has)")
+    g.add_argument("--approx-preset", metavar="PRESET", default=None,
+                   help="default (as without these options), fast, fidelity (closest to stock the code has), or a "
+                        "named preset of the workflow")
     g.add_argument("--approx", action="append", metavar="NAME=LEVEL", default=None,
                    help="set one approximation's level (repeatable; applied after the preset)")
     g.add_argument("--approximations", metavar="FILE|JSON", default=None,
@@ -381,6 +409,10 @@ def table_markdown(workflows):
                         f"| {a.fidelity or 'no path yet'} | {a.alternative}: {a.stock} | {a.switch} |")
         for name, stock in w.fixed.items():
             rows.append(f"| {w.name} | `{name}` (no switch) | always on | - | no level | {stock} | - |")
+        for name, levels in w.presets.items():
+            sets = ", ".join(f"{k}={v}" for k, v in levels.items()) or "every approximation at its default"
+            rows.append(f"| {w.name} | preset `{name}` | {sets} (others at their default) | - | - | - | "
+                        f"--approx-preset {name} |")
     return "\n".join(rows) + "\n"
 
 
@@ -394,7 +426,11 @@ def main(argv=None):
     add_arguments(p)
     a = p.parse_args(argv)
     if a.record:
-        print(json.dumps(from_args(a, load(a.packages[0], a.record)).record(), indent=1))
+        try:
+            sel = from_args(a, load(a.packages[0], a.record))
+        except ValueError as e:
+            p.error(str(e))
+        print(json.dumps(sel.record(), indent=1))
         return 0
     workflows = []
     for package in a.packages:

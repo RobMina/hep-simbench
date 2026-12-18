@@ -9,6 +9,10 @@
 - :mod:`hepsimbench.paired`: paired fast-vs-stock statistics on shared units (ratio of sums and differences with
   event- or shard-clustered errors, paired histograms and shapes, jackknife, paired-shard bootstrap, ECDF shift,
   event-clustered histograms).
+- :mod:`hepsimbench.split`: exact distribution / response split of a light-per-energy difference over hit-level
+  bins, with paired event-clustered (jackknife) errors.
+- :mod:`hepsimbench.compare`: parent-vs-candidate comparison of two score results (per-histogram chi2/ndf, one flag
+  rule, regression and recovered labels).
 - :mod:`hepsimbench.nulls`: sign-flip nulls and family-wise limits for many paired histograms.
 - :mod:`hepsimbench.match`: joins on multi-column integer keys and a SciPy-free two-sample KS test.
 - :mod:`hepsimbench.from_root`, :mod:`hepsimbench.codabench`, :mod:`hepsimbench.synthetic`: ROOT histogram

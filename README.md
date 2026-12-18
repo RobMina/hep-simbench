@@ -12,6 +12,8 @@ every commit of a fast simulation: *is it still right, and how much faster is it
 | `hepsimbench.approximations` | every model that stands in for stock declared once, with its levels, a `default`/`fast`/`fidelity` preset scheme, and a provenance record per run |
 | `hepsimbench.stats` | robust residual statistics, most-probable-value fits and ratio bands from samples or fixed-edge histograms, Jeffreys intervals, binned two-histogram summaries, paired residual summaries, Spearman rank correlation, seed-floor flag thresholds |
 | `hepsimbench.paired` | paired fast-vs-stock statistics on shared events or shards: one ratio-of-sums / difference estimator with event- or shard-clustered errors (`paired_ratio`, `paired_mean`), paired per-shard histograms and shapes, delete-one-group jackknife, paired-shard bootstrap of shapes, ECDF quantile shift, event-clustered histograms (counts or weights) |
+| `hepsimbench.split` | the light per unit energy of both arms split exactly into a distribution term (how the energy spreads over hit-level bins) and a response term (light per energy within each bin), with paired event-clustered errors |
+| `hepsimbench.compare` | a parent and a candidate scored against one reference, histogram by histogram per workflow and dtype: both chi2/ndf, one flag rule, `regression` / `recovered` labels |
 | `hepsimbench.nulls` | sign-flip nulls shared by every histogram of a comparison and family-wise limits from gamma tails |
 | `hepsimbench.match` | joins and lookups on multi-column integer keys, SciPy-free two-sample KS |
 | `hepsimbench.from_root` | 1D ROOT histograms (validation or DQM files) to the scorer's `hists.json`, one shard per file |
@@ -67,6 +69,47 @@ Optional keys of `reference.json`:
 
 A bench report with `"host": "geant4"` (a model running inside a Geant4 job) is scored against its own
 `baseline_rate` (model off, same node and primaries) instead of the per-slot stock rate.
+
+## Light-per-energy split
+
+When the fast arm gives too little (or too much) light per unit energy, the question is whether it puts the energy
+in the wrong hits or gives the right hits the wrong light. With hits binned in cells c of per-hit variables (the hit's
+energy, its distance to the readout, ...), s_c an arm's energy share and r_c its light per energy in cell c:
+
+    R_cand - R_ref = sum_c (s_cand - s_ref) r_ref  +  sum_c s_cand (r_cand - r_ref)
+                     distribution                  response
+
+The two terms close exactly to the difference. A cell empty in one arm takes the other arm's response there (the
+energy share in such cells is reported). Errors are a delete-one-event jackknife in which an event leaves both arms
+at once (closed form, `paired.jackknife_se`), and the total light and energy ratios use `paired.paired_ratio`.
+
+```python
+from hepsimbench import split
+
+ref  = {"event": ev_r, "energy": e_r, "light": l_r, "distance": d_r, "adc": a_r}   # one entry per hit
+cand = {"event": ev_c, "energy": e_c, "light": l_c, "distance": d_c, "adc": a_c}   # the same events
+bins = {"energy": [0, 1, 2, 5, 10, 20, 50, 100, float("inf")], "distance": range(0, 401, 40)}
+r = split.split(ref, cand, bins)          # ratio, distribution, response (fractions of R_ref), closure, *_se
+s = split.summarise(ref, cand, bins, strata=(event_ids, true_energy, [0, 1000, 2000, 5000]),
+                    tail_cut=("adc", 3000))  # per stratum, per hit-energy bin, the hits at the top of the readout
+```
+
+## Parent vs candidate
+
+```bash
+python -m hepsimbench.score SUB_PARENT REF --out parent.json
+python -m hepsimbench.score SUB_CANDIDATE REF --out candidate.json
+python -m hepsimbench.compare parent.json candidate.json --out cmp.json [--chi2ndf 2 --p 1e-3] [--use-floor] \
+    [--fail-on-regression]
+```
+
+Per workflow and dtype, every histogram gets both chi2/ndf and p, a flag under one rule (default chi2/ndf > 2 and
+p < 1e-3; `--use-floor` raises the threshold to 3 x each row's reseeded-stock floor) and a label: `regression`
+(unflagged in the parent, flagged in the candidate), `recovered` (the reverse), `flagged`, `ok`, or
+`only_in_parent` / `only_in_candidate`. An arm the parent scored and the candidate did not (with `score
+--allow-missing`, its reason) is a lost arm and fails `--fail-on-regression` too. Yields and validity are shown side
+by side but not labelled: gate on `validity_score` for those. `hepsimbench.compare.compare(parent, candidate)` returns the same JSON-able
+dict from score results or their files.
 
 ## Timing
 
